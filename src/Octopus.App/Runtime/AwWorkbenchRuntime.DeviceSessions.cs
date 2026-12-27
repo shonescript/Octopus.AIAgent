@@ -1,5 +1,6 @@
 using System.Collections.Concurrent;
 using Octopus.App.AgentGui;
+using Octopus.App.AgentGui.FreeHand;
 using Octopus.App.Collab;
 using Octopus.App.Common.Icons;
 using Octopus.App.Composition;
@@ -337,7 +338,7 @@ public sealed partial class AwWorkbenchRuntime
                     agents = await runtime.RefreshAgentsAsync(draft.HostId, rescan, cancellationToken: ct).ConfigureAwait(false);
                 }
 
-                agents = [.. agents.Where(static a => a.SupportsAcp && !string.IsNullOrWhiteSpace(a.Id))];
+                agents = [.. agents.Where(static a => a.SupportsAcp && !string.IsNullOrWhiteSpace(a.Id) && !FreeHandDefinition.IsFreeHand(a.Id))];
                 if (agents.Count == 0) error = AppLangResources.Format(AppLangResourceKind.SessionDeviceNoAgents, draft.HostName);
             }
         }

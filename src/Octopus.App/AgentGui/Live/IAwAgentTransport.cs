@@ -2,6 +2,8 @@ using Octopus.Acp.Process;
 using Octopus.Acp.Protocol;
 using Octopus.Agents;
 using Octopus.Agents.Mcp;
+using Octopus.App.AgentGui.FreeHand;
+using Octopus.App.Localization;
 using Octopus.Core.Agents;
 using Octopus.Core.Bots;
 using Octopus.Storage;
@@ -22,7 +24,10 @@ public sealed record AwAgentTransportStartRequest(
     IReadOnlyDictionary<string, string>? LaunchEnvironment = null,
     IReadOnlyList<AcpMcpServerConfig>? McpServers = null,
     IReadOnlyList<string>? ExtraArgs = null,
-    IReadOnlyList<string>? ForceUnsetEnvironment = null);
+    IReadOnlyList<string>? ForceUnsetEnvironment = null)
+{
+    internal FreeHandBinding? FreeHand { get; init; }
+}
 
 /// <summary>
 /// Injectable agent conversation transport consumed by <see cref="AwAcpSessionController"/>.
@@ -249,7 +254,14 @@ public sealed class AwAcpAgentTransport : IAwAgentTransport
 
         await DisposeCurrentSessionAsync().ConfigureAwait(false);
 
-        var effectiveCallbacks = ApplyResolvedMcpServers(request, callbacks);
+        var isFreeHand = FreeHandDefinition.IsFreeHand(request.AgentId);
+        if (isFreeHand != (request.FreeHand is not null) || (isFreeHand && _customSessionFactory is null))
+        {
+            // A disabled or stale built-in must never fall back to a similarly named executable.
+            throw new InvalidOperationException(AppLangResources.Get(AppLangResourceKind.FreeHandInvalidBinding));
+        }
+
+        var effectiveCallbacks = isFreeHand ? FreeHandSessionFactory.Callbacks : ApplyResolvedMcpServers(request, callbacks);
 
         IAcpSession session;
         if (_customSessionFactory is not null)
@@ -324,6 +336,17 @@ public sealed class AwAcpAgentTransport : IAwAgentTransport
         ObjectDisposedException.ThrowIf(_disposed, this);
         var session = RequireSession();
         return session.PromptWithSubmissionCallbackAsync(text, attachments, onPromptWritten, cancellationToken);
+    }
+
+    internal Task<AcpPromptResult> SubmitFreeHandAsync(
+        FreeHandSubmission submission,
+        Action? onPromptWritten,
+        CancellationToken cancellationToken)
+    {
+        ObjectDisposedException.ThrowIf(_disposed, this);
+        return RequireSession() is IFreeHandPromptSession freeHand
+            ? freeHand.SubmitAsync(submission, onPromptWritten, cancellationToken)
+            : throw new InvalidOperationException(AppLangResources.Get(AppLangResourceKind.FreeHandUnsupported));
     }
 
     public Task CancelAsync(CancellationToken cancellationToken = default) =>

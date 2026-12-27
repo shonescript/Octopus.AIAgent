@@ -1,4 +1,5 @@
 using AwA.Arc;
+using Octopus.App.AgentGui.FreeHand;
 using Octopus.App.Bots;
 using Octopus.App.Composition;
 using Octopus.App.Explorer;
@@ -27,6 +28,12 @@ public sealed partial class AwWorkbenchRuntime
         var state = ExplorerState.Schedules;
         if (state.TryReadForm() is not { } form)
         {
+            return false;
+        }
+
+        if (FreeHandDefinition.IsFreeHand(form.AgentId))
+        {
+            state.FormError = AppLangResources.Get(AppLangResourceKind.FreeHandLocalOnly);
             return false;
         }
 
@@ -171,7 +178,7 @@ public sealed partial class AwWorkbenchRuntime
     {
         var scanner = _agentScanner;
         var options = _agentCatalog.Definitions
-            .Where(static d => d.SupportsAcp)
+            .Where(static d => d.SupportsAcp && !FreeHandDefinition.IsFreeHand(d.Id))
             .OrderByDescending(d => scanner?.Find(d.Id) is not null)
             .Select(static d => new SelectOption(d.Id, d.Name))
             .ToList();

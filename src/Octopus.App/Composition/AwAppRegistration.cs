@@ -7,6 +7,7 @@ using Octopus.Agents;
 using Octopus.Agents.Jobs;
 using Octopus.Agents.Providers;
 using Octopus.App.Activity;
+using Octopus.App.AgentGui.FreeHand;
 using Octopus.App.AgentGui.Live;
 using Octopus.App.Appearance;
 using Octopus.App.Appearance.Overlays;
@@ -18,8 +19,8 @@ using Octopus.App.Collab;
 using Octopus.App.Common.Abstractions;
 using Octopus.App.Dialogs;
 using Octopus.App.Explorer;
-using Octopus.App.Fleet;
 using Octopus.App.Files.Live;
+using Octopus.App.Fleet;
 using Octopus.App.Platform;
 using Octopus.App.Plugins;
 using Octopus.App.Plugins.Live;
@@ -31,6 +32,7 @@ using Octopus.App.Shell;
 using Octopus.App.Sidebar;
 using Octopus.App.Workspace;
 using Octopus.Core.Agents;
+using Octopus.Core.Projects;
 using Octopus.Core.Updates;
 using Octopus.FileSystem;
 using Octopus.Git;
@@ -184,12 +186,19 @@ internal static class AwAppRegistration
         services.TryAddSingleton<TerminalSessionRegistry>();
 
         // Wave 4 live runtime bridges (100% NativeAOT-safe explicit factories, zero reflection).
-        services.TryAddSingleton<IAwAgentTransportFactory>(static sp => new AwAcpAgentTransportFactory(
+        services.TryAddSingleton(static sp => new DesktopAgentCatalog(sp.GetRequiredService<IAgentCatalog>()));
+        services.TryAddSingleton(static sp => new FreeHandBackendResolver(
+            sp.GetRequiredService<DesktopAgentCatalog>(), sp.GetService<ITeamConfigService>()));
+        services.TryAddSingleton(static sp => new FreeHandSessionFactory(
+            sp.GetRequiredService<IProjectService>(), sp.GetRequiredService<FreeHandBackendResolver>()));
+        services.TryAddSingleton(static sp => new AwAcpAgentTransportFactory(
             sp.GetRequiredService<IAgentCatalog>(),
             sp.GetRequiredService<IAgentScanner>(),
             sp.GetRequiredService<ISettingsStore>(),
             sp.GetRequiredService<AcpLaunchResolver>(),
             sp.GetRequiredService<IAcpSessionFactory>()));
+        services.TryAddSingleton<IAwAgentTransportFactory>(static sp => new DesktopAgentTransportFactory(
+            sp.GetRequiredService<AwAcpAgentTransportFactory>(), sp.GetRequiredService<FreeHandSessionFactory>()));
 
         // Reuse the DI-registered headless PluginManager, catalog, usage/price/config stores, and ChannelsModule
         // (shared directly with BotChannelRuntime) instead of constructing a second isolated 19-module stack.
@@ -325,7 +334,7 @@ internal static class AwAppRegistration
         new(
             sp.GetRequiredService<IProjectService>(),
             sp.GetRequiredService<ISettingsStore>(),
-            sp.GetRequiredService<IAgentCatalog>(),
+            sp.GetRequiredService<DesktopAgentCatalog>(),
             sp.GetRequiredService<AgentCustomizationService>(),
             sp.GetRequiredService<ITerminalLaunchPlanner>(),
             sp.GetRequiredService<ITerminalConnectionFactory>(),
@@ -358,7 +367,10 @@ internal static class AwAppRegistration
             sp.GetService<ITunnelService>(),
             sp.GetService<ISshHostCatalog>(),
             sp.GetService<ISecretStore>(),
-            headlessAcpManager: sp.GetService<HeadlessAcpManager>());
+            headlessAcpManager: sp.GetService<HeadlessAcpManager>())
+        {
+            FreeHandBackend = sp.GetRequiredService<FreeHandBackendResolver>(),
+        };
 
     private static IReadOnlyList<CollabAvailableAgentInfo> ResolveRemoteDeviceMentionAgents(
         RemoteClientRuntime clientRuntime,

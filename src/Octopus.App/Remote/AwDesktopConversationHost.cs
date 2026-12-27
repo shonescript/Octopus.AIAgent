@@ -3,6 +3,7 @@ using System.Collections.Specialized;
 using System.ComponentModel;
 using System.Text.Json;
 using Octopus.App.AgentGui;
+using Octopus.App.AgentGui.FreeHand;
 using Octopus.App.AgentGui.Live;
 using Octopus.App.Localization;
 using Octopus.App.Platform;
@@ -52,7 +53,7 @@ public sealed class AwDesktopConversationHost(
 
             foreach (var controller in runtime.GetOpenAgentSessions())
             {
-                if (!controller.IsDisposed && !controller.IsIdleSuspended && controller.IsBusy)
+                if (IsShareable(controller) && controller.IsBusy)
                 {
                     return true;
                 }
@@ -334,7 +335,7 @@ public sealed class AwDesktopConversationHost(
         var results = new List<PendingApprovalMessage>();
         foreach (var controller in runtime.GetOpenAgentSessions())
         {
-            if (controller.IsDisposed || controller.IsIdleSuspended || !controller.Bridge.HasPendingApprovals)
+            if (!IsShareable(controller) || !controller.Bridge.HasPendingApprovals)
             {
                 continue;
             }
@@ -394,10 +395,11 @@ public sealed class AwDesktopConversationHost(
     private AwAcpSessionController? FindLiveController(string itemId)
     {
         var controller = _runtimeProvider()?.FindAgentSession(itemId);
-        return controller is not null && !controller.IsDisposed && !controller.IsIdleSuspended
-            ? controller
-            : null;
+        return controller is not null && IsShareable(controller) ? controller : null;
     }
+
+    private static bool IsShareable(AwAcpSessionController controller) =>
+        !controller.IsDisposed && !controller.IsIdleSuspended && !FreeHandDefinition.IsFreeHand(controller.AgentId);
 
     private DesktopConversationMirror GetOrCreateMirror(string itemId, AwAcpSessionController controller)
     {

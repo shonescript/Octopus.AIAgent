@@ -30,6 +30,7 @@ public sealed partial class AwAcpSessionController
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
         ArgumentNullException.ThrowIfNull(isInFolders);
+        if (IsFreeHand) return new AwSessionHistoryPage([], null);
 
         var byId = new Dictionary<string, AcpSessionInfo>(StringComparer.Ordinal);
         var nextCursor = cursor;

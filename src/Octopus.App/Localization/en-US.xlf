@@ -3953,5 +3953,19 @@
     <unit id="AgentManualUninstallTitle"><segment><source>Uninstall {0}</source></segment></unit>
     <unit id="AgentManualUninstallScriptBody"><segment><source>{0} was installed via an official script or standalone binary, so Octopus cannot run an automatic package manager uninstall. Open its folder to remove it manually.&#10;&#10;Path:&#10;{1}</source></segment></unit>
     <unit id="AgentManualUninstallUnknownBody"><segment><source>Octopus could not determine which package manager owns this copy of {0}. Open its folder in your file manager to remove it manually.&#10;&#10;Path:&#10;{1}</source></segment></unit>
+    <unit id="FreeHandBuiltIn"><segment><source>Built-in · In-process</source></segment></unit>
+    <unit id="FreeHandPreview"><segment><source>This preview simulates replies and tools. It makes no model requests and runs no commands.</source></segment></unit>
+    <unit id="FreeHandIdConflict"><segment><source>The ID “freehand” is reserved. Octopus ignored another agent definition with this ID.</source></segment></unit>
+    <unit id="FreeHandAskEveryTime"><segment><source>Ask every time</source></segment></unit>
+    <unit id="FreeHandPreviewStart"><segment><source>Message received. This is a simulated FreeHand session.</source></segment></unit>
+    <unit id="FreeHandPreviewTool"><segment><source>Simulated Bash</source></segment></unit>
+    <unit id="FreeHandPreviewEnd"><segment><source>Preview complete. No model was called and no command was run.</source></segment></unit>
+    <unit id="FreeHandUnsupported"><segment><source>This action is unavailable in the FreeHand preview.</source></segment></unit>
+    <unit id="FreeHandUnsupportedAttachment"><segment><source>FreeHand only supports text and local file paths.</source></segment></unit>
+    <unit id="FreeHandResumeUnsupported"><segment><source>The FreeHand preview cannot restore sessions. Start a new conversation.</source></segment></unit>
+    <unit id="FreeHandDisabled"><segment><source>FreeHand is disabled. Enable it and restart Octopus to start a new conversation.</source></segment></unit>
+    <unit id="FreeHandLocalOnly"><segment><source>Open FreeHand in a local project or worktree without a sandbox, using the desktop chat view.</source></segment></unit>
+    <unit id="FreeHandTeamPolicy"><segment><source>FreeHand is unavailable because this project requires a team provider.</source></segment></unit>
+    <unit id="FreeHandInvalidBinding"><segment><source>This FreeHand tab no longer matches an available workspace. Open a new tab in the current workspace.</source></segment></unit>
   </file>
 </xliff>

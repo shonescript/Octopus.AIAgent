@@ -23,6 +23,9 @@
         <PackageVersion Include="Microsoft.Data.Sqlite" Version="10.0.16" />
         <PackageVersion Include="SQLitePCLRaw.bundle_e_sqlite3" Version="2.1.14" />
         <PackageVersion Include="Microsoft.Extensions.DependencyInjection" Version="11.0.1" />
+        <PackageVersion Include="Microsoft.Agents.AI" Version="1.29.0" />
+        <PackageVersion Include="Microsoft.Extensions.AI" Version="11.0.1" />
+        <PackageVersion Include="Microsoft.Extensions.AI.OpenAI" Version="11.0.1" />
         <PackageVersion Include="Microsoft.NET.Test.Sdk" Version="18.13.0" />
         <!-- Pinned to xunit.v3 3.2.x: the headless AwAUI test suites were validated on it; check them before moving to 4.x. -->
         <PackageVersion Include="xunit.v3" Version="3.2.2" />

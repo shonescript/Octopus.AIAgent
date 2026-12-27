@@ -2,6 +2,7 @@ using System.Collections;
 using System.Text.Json;
 using Octopus.Agents.Sessions;
 using Octopus.App.AgentGui;
+using Octopus.App.AgentGui.FreeHand;
 using Octopus.App.Composition;
 using Octopus.App.Dialogs;
 using Octopus.App.Explorer;
@@ -30,6 +31,7 @@ public sealed partial class AwWorkbenchRuntime
             || project is null
             || !ProjectLocation.IsOnThisComputer(project)
             || row.SourceInfo is not { } info
+            || FreeHandDefinition.IsFreeHand(info.AgentId)
             || _agentCatalog.Find(info.AgentId) is not { } source)
         {
             return null;
@@ -67,7 +69,7 @@ public sealed partial class AwWorkbenchRuntime
 
         var request = new AwSessionMigrationRequest(info, source.Name, row.AccountLabel, targets);
         var choice = await Dialogs.ShowSessionMigrationAsync(request, cancellationToken).ConfigureAwait(false);
-        if (choice is null || _disposed)
+        if (choice is null || _disposed || FreeHandDefinition.IsFreeHand(choice.Target.Id))
         {
             return null;
         }
@@ -173,7 +175,7 @@ public sealed partial class AwWorkbenchRuntime
         if (_agentScanner is not null)
         {
             var installed = _agentCatalog.Definitions
-                .Where(d => _agentScanner.Find(d.Id) is not null)
+                .Where(d => !FreeHandDefinition.IsFreeHand(d.Id) && _agentScanner.Find(d.Id) is not null)
                 .ToList();
             if (installed.Count > 0)
             {
@@ -181,7 +183,7 @@ public sealed partial class AwWorkbenchRuntime
             }
         }
 
-        return _agentCatalog.Definitions;
+        return [.. _agentCatalog.Definitions.Where(static d => !FreeHandDefinition.IsFreeHand(d.Id))];
     }
 
     private async Task<IReadOnlyDictionary<string, string>> ResolveInheritedMigrationEnvAsync(

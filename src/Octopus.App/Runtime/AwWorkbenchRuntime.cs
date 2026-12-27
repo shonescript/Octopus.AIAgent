@@ -19,6 +19,7 @@ using Octopus.Agents.Sessions;
 using Octopus.Agents.Signals;
 using Octopus.App.Activity;
 using Octopus.App.AgentGui;
+using Octopus.App.AgentGui.FreeHand;
 using Octopus.App.AgentGui.Live;
 using Octopus.App.Appearance;
 using Octopus.App.Bots;
@@ -1533,6 +1534,13 @@ public sealed partial class AwWorkbenchRuntime : IDisposable
         }
 
         var resolvedId = string.IsNullOrWhiteSpace(agentId) ? "claude" : agentId;
+        if (FreeHandDefinition.IsFreeHand(resolvedId))
+        {
+            if (RefuseFreeHandLaunch(project, workspaceId, workingDirectory, launch)) return null;
+            resolvedId = FreeHandDefinition.Id;
+            launch = PreviewLaunch(launch);
+        }
+
         if (!string.IsNullOrWhiteSpace(project.RemoteHost))
         {
             var remoteLaunch = launch is null
@@ -1600,6 +1608,12 @@ public sealed partial class AwWorkbenchRuntime : IDisposable
         }
 
         var resolvedId = string.IsNullOrWhiteSpace(agentId) ? "claude" : agentId;
+        if (FreeHandDefinition.IsFreeHand(resolvedId))
+        {
+            ExplainFreeHandRestriction(AppLangResourceKind.FreeHandLocalOnly);
+            return null;
+        }
+
         if (!string.IsNullOrWhiteSpace(project.RemoteHost))
         {
             var remoteLaunch = launch is null
@@ -1692,7 +1706,7 @@ public sealed partial class AwWorkbenchRuntime : IDisposable
         CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(project);
-        if (_disposed || string.IsNullOrWhiteSpace(project.RemoteHost))
+        if (_disposed || string.IsNullOrWhiteSpace(project.RemoteHost) || FreeHandDefinition.IsFreeHand(agentId))
         {
             return null;
         }
@@ -3656,7 +3670,7 @@ public sealed partial class AwWorkbenchRuntime : IDisposable
             var quietAgents = new List<AwSessionAgentRow>();
             var installedCount = 0;
 
-            foreach (var def in _agentCatalog.Definitions)
+            foreach (var def in ExternalAgentCatalog.Definitions)
             {
                 cancellationToken.ThrowIfCancellationRequested();
                 var isInstalled = _agentScanner?.Find(def.Id) is not null;
@@ -3785,7 +3799,7 @@ public sealed partial class AwWorkbenchRuntime : IDisposable
             quietAgents.Sort(static (a, b) => string.Compare(a.Name, b.Name, StringComparison.OrdinalIgnoreCase));
 
             var effectiveInstalled = Math.Max(installedCount, activeAgents.Count + quietAgents.Count);
-            var notInstalled = Math.Max(0, _agentCatalog.Definitions.Count - effectiveInstalled);
+            var notInstalled = Math.Max(0, ExternalAgentCatalog.Definitions.Count - effectiveInstalled);
 
             await _platformServices.Dispatcher.InvokeAsync(() =>
             {
@@ -3834,6 +3848,12 @@ public sealed partial class AwWorkbenchRuntime : IDisposable
         }
 
         var requestedAgentId = string.IsNullOrWhiteSpace(session.AgentId) ? "claude" : session.AgentId.Trim();
+        if (FreeHandDefinition.IsFreeHand(requestedAgentId))
+        {
+            ExplainFreeHandRestriction(AppLangResourceKind.FreeHandResumeUnsupported);
+            return;
+        }
+
         var def = _agentCatalog.Find(requestedAgentId);
         var resolvedAgentId = def?.Id ?? requestedAgentId;
 
@@ -4506,6 +4526,7 @@ public sealed partial class AwWorkbenchRuntime : IDisposable
             var store = EffectiveProjectScheduleStore;
             var target = store?.Current.Schedules.FirstOrDefault(s => string.Equals(s.Id, scheduleId, StringComparison.Ordinal));
             var agentId = target?.AgentId ?? row.AgentLabel;
+            if (FreeHandDefinition.IsFreeHand(agentId)) return false;
             var prompt = target?.Prompt ?? row.PromptPreview;
             var title = !string.IsNullOrWhiteSpace(row.Title) ? $"[Scheduled] {row.Title}" : "[Scheduled]";
 
@@ -4559,6 +4580,7 @@ public sealed partial class AwWorkbenchRuntime : IDisposable
         if (TrySplitBotScheduleId(row.Id, out var botId, out var botScheduleId) && _botBridge is not null)
         {
             var bot = Bots.FirstOrDefault(b => string.Equals(b.Id, botId, StringComparison.Ordinal));
+            if (FreeHandDefinition.IsFreeHand(bot?.AgentId)) return false;
             var existing = bot?.Schedules.FirstOrDefault(s => string.Equals(s.Id, botScheduleId, StringComparison.Ordinal));
             if (existing is not null)
             {
@@ -6618,6 +6640,7 @@ public sealed partial class AwWorkbenchRuntime : IDisposable
 
     public void OpenAgentLaunchPanel(string agentId)
     {
+        if (FreeHandDefinition.IsFreeHand(agentId) && !CanUseFreeHand()) return;
         LauncherAgentId = string.IsNullOrWhiteSpace(agentId) ? "claude" : agentId;
         IsLauncherOpen = false;
         IsAgentLaunchPanelOpen = true;
@@ -6685,7 +6708,7 @@ public sealed partial class AwWorkbenchRuntime : IDisposable
         CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(request);
-        if (_disposed)
+        if (_disposed || FreeHandDefinition.IsFreeHand(request.AgentId))
         {
             return;
         }
@@ -7715,6 +7738,7 @@ public sealed partial class AwWorkbenchRuntime : IDisposable
 
     private IAwTabContent CreateTabContent(Project project, ProjectItem item) => item.Kind switch
     {
+        ProjectItemKind.Agent or ProjectItemKind.Terminal when FreeHandDefinition.IsFreeHand(item.AgentId) => CreateFreeHandTabContent(project, item),
         ProjectItemKind.Terminal => CreateTerminalTabContent(project, item),
         ProjectItemKind.Agent when item.Surface == AgentSurface.Terminal => CreateTerminalTabContent(project, item),
         ProjectItemKind.Agent => CreateAgentTabContent(project, item),
@@ -8082,8 +8106,9 @@ public sealed partial class AwWorkbenchRuntime : IDisposable
         var workingDir = ResolveWorkingDirectory(project, item.WorkspaceId, item.WorkingDirectory);
         var requestedAgentId = string.IsNullOrWhiteSpace(item.AgentId) ? "claude" : item.AgentId.Trim();
         var definition = _agentCatalog.Find(requestedAgentId);
+        var freeHand = FreeHandDefinition.IsFreeHand(requestedAgentId);
 
-        if (EffectiveHeadlessAcpManager?.Find(item.Id) is { } liveHeadlessConversation)
+        if (!freeHand && EffectiveHeadlessAcpManager?.Find(item.Id) is { } liveHeadlessConversation)
         {
             return CreateHeadlessAttachedAgentTabContent(project, item, liveHeadlessConversation, workingDir, definition);
         }
@@ -8113,13 +8138,13 @@ public sealed partial class AwWorkbenchRuntime : IDisposable
             CollabParentLabel = parentTitle,
         };
 
-        state.Composer.ShowUnifiedModes = true;
+        state.Composer.ShowUnifiedModes = !freeHand;
         PopulateAgentCatalogEngines(state, definition, item);
-        PopulateCustomAgentsCached(state, workingDir);
+        if (!freeHand) PopulateCustomAgentsCached(state, workingDir);
         PopulateMentionSources(state, project, item.Id);
 
-        var (accountBadge, accountEnv, unsetEnv) = ResolveAgentAccountLaunch(state.AgentId, definition, item);
-        if (item.Launch?.Env is { Count: > 0 } launchEnv)
+        var (accountBadge, accountEnv, unsetEnv) = freeHand ? default : ResolveAgentAccountLaunch(state.AgentId, definition, item);
+        if (!freeHand && item.Launch?.Env is { Count: > 0 } launchEnv)
         {
             var merged = accountEnv is not null
                 ? new Dictionary<string, string>(accountEnv, StringComparer.Ordinal)
@@ -8131,7 +8156,7 @@ public sealed partial class AwWorkbenchRuntime : IDisposable
 
             accountEnv = merged;
         }
-        var resolvedInitialBackendBadge = DescribeConfiguredBackend(definition, item, project);
+        var resolvedInitialBackendBadge = freeHand ? null : DescribeConfiguredBackend(definition, item, project);
         if (!string.IsNullOrWhiteSpace(resolvedInitialBackendBadge))
         {
             accountBadge = resolvedInitialBackendBadge;
@@ -8149,7 +8174,7 @@ public sealed partial class AwWorkbenchRuntime : IDisposable
         }
 
         var agentProfile = _settings.Current.Agents.ProfileOf(state.AgentId);
-        var teamDefaults = ResolveTeamConfigService()?.ResolveEffectiveAgentDefaults(project, state.AgentId, workingDir, item.Launch);
+        var teamDefaults = freeHand ? null : ResolveTeamConfigService()?.ResolveEffectiveAgentDefaults(project, state.AgentId, workingDir, item.Launch);
         var initialConfiguredModel = !string.IsNullOrWhiteSpace(item.Launch?.Model)
             ? item.Launch.Model.Trim()
             : (!string.IsNullOrWhiteSpace(agentProfile.Model) ? agentProfile.Model.Trim() : null);
@@ -8157,11 +8182,10 @@ public sealed partial class AwWorkbenchRuntime : IDisposable
             ? item.Launch.Effort.Trim()
             : (!string.IsNullOrWhiteSpace(agentProfile.Effort) ? agentProfile.Effort.Trim() : null);
         var initialConfiguredFast = item.Launch?.Fast ?? agentProfile.Fast;
-        var initialConfiguredPermission = ResolveInitialConfiguredPermission(
-            teamDefaults?.Permission,
-            item.Launch?.Permission,
-            agentProfile.Permission,
-            _settings.Current.Agents.DefaultPermission);
+        var initialConfiguredPermission = freeHand
+            ? item.Launch?.Permission == PermissionModes.Full ? PermissionModes.Full : PermissionModes.Default
+            : ResolveInitialConfiguredPermission(teamDefaults?.Permission, item.Launch?.Permission,
+                agentProfile.Permission, _settings.Current.Agents.DefaultPermission);
         if (!string.IsNullOrWhiteSpace(initialConfiguredPermission))
         {
             state.Composer.SelectPermission(AwAcpSessionController.ToUiPermissionId(initialConfiguredPermission));
@@ -8197,19 +8221,20 @@ public sealed partial class AwWorkbenchRuntime : IDisposable
             state,
             transportFactory,
             catalog: _agentCatalog,
-            customizations: _customizations,
+            customizations: freeHand ? null : _customizations,
             settings: _settings,
-            collabBridge: _collabBridge,
+            collabBridge: freeHand ? null : _collabBridge,
             dispatcher: _platformServices.Dispatcher,
             markdownServices: AwMarkdownServicesFactory.Shared,
             itemId: item.Id,
             activityService: ActivityService)
         {
+            FreeHand = freeHand ? new FreeHandBinding(project.Id, item.WorkspaceId, item.Id) : null,
             ConfiguredResumeSessionId = resumeSessionId,
-            ConfiguredBackendRef = item.Launch?.BackendRef,
-            ConfiguredInitialModelId = initialConfiguredModel,
-            ConfiguredInitialEffortId = initialConfiguredEffort,
-            ConfiguredInitialFastMode = initialConfiguredFast,
+            ConfiguredBackendRef = freeHand ? null : item.Launch?.BackendRef,
+            ConfiguredInitialModelId = freeHand ? null : initialConfiguredModel,
+            ConfiguredInitialEffortId = freeHand ? null : initialConfiguredEffort,
+            ConfiguredInitialFastMode = freeHand ? null : initialConfiguredFast,
             ConfiguredInitialPermissionId = initialConfiguredPermission,
             PendingInitialPrompt = pendingInitialPrompt,
             PluginHost = _pluginHost,
@@ -8221,27 +8246,27 @@ public sealed partial class AwWorkbenchRuntime : IDisposable
             AppDataDirectory = _paths.DataDirectory,
             UserHomeDirectory = userHomePath,
             HasMultiAgentHistory = item.AgentSegments is { Count: > 1 },
-            SessionMcpServerNames = item.Launch?.McpServers,
-            McpServerResolver = (agentId, cwd) => ResolveSessionMcpServers(agentId, cwd, project, item),
-            CandidateMcpServersProvider = () => ResolveCandidateSessionMcpServers(state.AgentId, workingDir, project),
-            CollabMcpProvider = () => AwAppHost.IsInitialized ? AwAppHost.TryGetExisting<CollabMcpServer>() : null,
+            SessionMcpServerNames = freeHand ? [] : item.Launch?.McpServers,
+            McpServerResolver = freeHand ? null : (agentId, cwd) => ResolveSessionMcpServers(agentId, cwd, project, item),
+            CandidateMcpServersProvider = freeHand ? null : () => ResolveCandidateSessionMcpServers(state.AgentId, workingDir, project),
+            CollabMcpProvider = freeHand ? null : () => AwAppHost.IsInitialized ? AwAppHost.TryGetExisting<CollabMcpServer>() : null,
             BotScheduleMcp = isBotProject ? _botBridge?.BotScheduleMcp : null,
             ExtraMcpServersProvider = isBotProject
                 ? () => _botBridge?.BuildBotExtraMcpServers(botId, item.Id) ?? []
                 : null,
         };
-        SeedInitialSessionMcpServers(state, project, item, workingDir);
+        if (!freeHand) SeedInitialSessionMcpServers(state, project, item, workingDir);
         controller.PrepareBackendBeforeConnectAsync = ct => PrepareAgentControllerBackendAsync(controller, project, item, ct);
         controller.ReleaseConflictingHostSessionAsync = ReleaseIdleHeadlessConversationAsync;
 
         // Restore any persisted multi-agent or forked timeline snapshot on open without blocking the UI thread
         // on live desktop (headless tests hydrate synchronously for deterministic assertions).
         Task? savedTimelineTask = null;
-        if (IsLiveDesktopPlatform)
+        if (!freeHand && IsLiveDesktopPlatform)
         {
             savedTimelineTask = HydrateSavedTimelineInBackgroundAsync(controller, item.Id, resumeSessionId);
         }
-        else
+        else if (!freeHand)
         {
             var savedTimeline = AwMultiAgentTimelineLoader.TryLoad(_paths.DataDirectory, item.Id);
             if (savedTimeline is { Entries.Count: > 0 })
@@ -8288,7 +8313,7 @@ public sealed partial class AwWorkbenchRuntime : IDisposable
         controller.SessionTitleUpdated += OnSessionTitleUpdated;
         controller.PermissionChanged += OnPermissionChanged;
 
-        if (!isBotProject)
+        if (!isBotProject && !freeHand)
         {
             AttachSessionDevicePicker(project, item, state, isStarted: wasRestored && !string.IsNullOrWhiteSpace(resumeSessionId));
         }
@@ -8297,7 +8322,7 @@ public sealed partial class AwWorkbenchRuntime : IDisposable
         _agentSessions[item.Id] = controller;
         _mentionPickerAppliedVersions[item.Id] = Volatile.Read(ref _mentionPickerVersion);
         PublishSubagents(item.Id, state);
-        _collabBridge?.RegisterSession(controller);
+        if (!freeHand) _collabBridge?.RegisterSession(controller);
         RefreshExplorerCollab();
 
         AwAgentGuiTabView CreateAgentView()
@@ -8458,6 +8483,7 @@ public sealed partial class AwWorkbenchRuntime : IDisposable
             };
 
             controller.BindToTabView(created);
+            if (freeHand) LimitFreeHandPreviewActions(created);
             created.OnSend = payload => _ = SendAgentPromptCoreAsync(controller, payload, CancellationToken.None);
             return created;
         }
@@ -8466,7 +8492,7 @@ public sealed partial class AwWorkbenchRuntime : IDisposable
 
         // If timeline.json did not hydrate messages and a resume session id exists, immediately start hydrating
         // from local CLI transcripts in the background without waiting for EnsureStartedAsync to finish or fail.
-        if (savedTimelineTask is null && state.Messages.Count == 0 && !string.IsNullOrWhiteSpace(resumeSessionId))
+        if (!freeHand && savedTimelineTask is null && state.Messages.Count == 0 && !string.IsNullOrWhiteSpace(resumeSessionId))
         {
             _ = HydrateLocalTranscriptInBackgroundAsync(controller, resumeSessionId);
         }
@@ -9370,7 +9396,7 @@ public sealed partial class AwWorkbenchRuntime : IDisposable
         }
 
         _engineCatalog = new EngineCatalog(
-            _agentCatalog,
+            ExternalAgentCatalog,
             scanner,
             () => _settings.Current.Agents,
             providerService,
@@ -9611,6 +9637,13 @@ public sealed partial class AwWorkbenchRuntime : IDisposable
             return;
         }
 
+        if (FreeHandDefinition.IsFreeHand(controller.AgentId) || FreeHandDefinition.IsFreeHand(engineId))
+        {
+            controller.State.Composer.EnginePicker.SelectedEngineId = controller.AgentId;
+            if (!FreeHandDefinition.IsFreeHand(controller.AgentId)) OpenFreeHandAlongside(controller);
+            return;
+        }
+
         var def = _agentCatalog.Find(engineId.Trim());
         if (def is null)
         {
@@ -9746,6 +9779,7 @@ public sealed partial class AwWorkbenchRuntime : IDisposable
             return;
         }
 
+        if (FreeHandDefinition.IsFreeHand(controller.AgentId)) return;
         var def = _agentCatalog.Find(controller.AgentId);
         if (def is null)
         {
@@ -10068,17 +10102,24 @@ public sealed partial class AwWorkbenchRuntime : IDisposable
             state.Composer.SetSupportedPermissions(activeDefinition.GuiPermissionModes());
         }
 
+        if (FreeHandDefinition.IsFreeHand(state.AgentId))
+        {
+            PopulateFreeHandEngine(state);
+            return;
+        }
+
         var agentSettings = _settings.Current.Agents;
         var project = _projects.Current;
         var engineCatalog = GetOrCreateEngineCatalog();
         var context = BuildEngineContext(project, activeDefinition?.Id ?? state.AgentId, item);
-        var candidates = SelectAvailableAcpEngines(activeDefinition, agentSettings);
+        var candidates = SelectAvailableAcpEngines(activeDefinition, agentSettings, item);
 
         string? activeDefaultModel = null;
         string? activeDefaultLabel = null;
         string? activeBackendRef = null;
         foreach (var def in candidates)
         {
+            if (AddFreeHandEngine(picker, def)) continue;
             var isInstalled = _agentScanner?.Find(def.Id) is not null;
             var isCurrent = activeDefinition is not null && string.Equals(def.Id, activeDefinition.Id, StringComparison.OrdinalIgnoreCase);
             picker.Engines.Add(new AwEngineTabItem(
@@ -10262,7 +10303,7 @@ public sealed partial class AwWorkbenchRuntime : IDisposable
         return null;
     }
 
-    private List<AgentDefinition> SelectAvailableAcpEngines(AgentDefinition? activeDefinition, AgentSettings agentSettings)
+    private List<AgentDefinition> SelectAvailableAcpEngines(AgentDefinition? activeDefinition, AgentSettings agentSettings, ProjectItem? item = null)
     {
         var selected = new List<AgentDefinition>();
         var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
@@ -10276,6 +10317,13 @@ public sealed partial class AwWorkbenchRuntime : IDisposable
         {
             if (!def.SupportsAcp || !seen.Add(def.Id))
             {
+                continue;
+            }
+
+            if (FreeHandDefinition.IsFreeHand(def.Id))
+            {
+                // A null item is the automated fan-out picker.
+                if (item is not null && CanOpenFreeHandAlongside(item)) selected.Add(def);
                 continue;
             }
 
@@ -10634,6 +10682,12 @@ public sealed partial class AwWorkbenchRuntime : IDisposable
             return;
         }
 
+        if (FreeHandDefinition.IsFreeHand(controller.AgentId))
+        {
+            PrepareFreeHandBackend(controller);
+            return;
+        }
+
         var liveItem = _projects.FindItem(item.Id) ?? item;
         var effectiveProject = _projects.FindProjectOf(item.Id) ?? _projects.Current ?? project;
         var def = _agentCatalog.Find(controller.AgentId);
@@ -10715,7 +10769,7 @@ public sealed partial class AwWorkbenchRuntime : IDisposable
         // Whether EnsureStartedAsync succeeded with 0 replayed turns (e.g., adapter does not replay via
         // session/load or fell back to session/new) or failed offline, always ensure local transcript history
         // is hydrated so restored tabs never stay empty when saved history exists on disk.
-        if (!_disposed && !string.IsNullOrWhiteSpace(resumeSessionId) && controller.State.Messages.Count == 0)
+        if (!_disposed && controller.FreeHand is null && !string.IsNullOrWhiteSpace(resumeSessionId) && controller.State.Messages.Count == 0)
         {
             try
             {
@@ -10744,6 +10798,13 @@ public sealed partial class AwWorkbenchRuntime : IDisposable
         CancellationToken cancellationToken)
     {
         var requestedId = agentId.Trim();
+        if (FreeHandDefinition.IsFreeHand(requestedId) || FreeHandDefinition.IsFreeHand(controller.AgentId))
+        {
+            if (throwOnConnectError) throw new InvalidOperationException(AppLangResources.Get(AppLangResourceKind.FreeHandUnsupported));
+            if (controller.FreeHand is null) RunOnUi(() => OpenFreeHandAlongside(controller));
+            return;
+        }
+
         var targetDef = _agentCatalog.Find(requestedId);
         var resolvedId = targetDef?.Id ?? requestedId;
         var resolvedName = targetDef?.Name ?? resolvedId;
@@ -11230,6 +11291,12 @@ public sealed partial class AwWorkbenchRuntime : IDisposable
         var picker = state.Composer.MentionPicker;
         picker.AllItems.Clear();
 
+        if (FreeHandDefinition.IsFreeHand(state.AgentId))
+        {
+            PopulateMentionFiles(picker, project, state.WorkingDirectory);
+            return;
+        }
+
         if (_collabBridge is not null)
         {
             _collabBridge.PopulateMentionPicker(picker, itemId);
@@ -11239,6 +11306,7 @@ public sealed partial class AwWorkbenchRuntime : IDisposable
             var agentSettings = _settings.Current.Agents;
             foreach (var def in _agentCatalog.Definitions)
             {
+                if (FreeHandDefinition.IsFreeHand(def.Id)) continue;
                 var profile = agentSettings.ProfileOf(def.Id);
                 if (!profile.Enabled)
                 {
@@ -11264,6 +11332,7 @@ public sealed partial class AwWorkbenchRuntime : IDisposable
 
             foreach (var item in project.Items)
             {
+                if (FreeHandDefinition.IsFreeHand(item.AgentId)) continue;
                 picker.AllItems.Add(new AwMentionRow(
                     Id: "session:" + item.Id,
                     Title: item.DisplayTitle,
@@ -13279,7 +13348,7 @@ public sealed partial class AwWorkbenchRuntime : IDisposable
         var candidates = SelectAvailableAcpEngines(activeDefinition: null, agentSettings);
         if (candidates.Count == 0)
         {
-            candidates = _agentCatalog.Definitions.Where(static d => d.SupportsAcp).Take(6).ToList();
+            candidates = _agentCatalog.Definitions.Where(static d => d.SupportsAcp && !FreeHandDefinition.IsFreeHand(d.Id)).Take(6).ToList();
         }
 
         var defaultId = agentSettings.DefaultAgentId;
@@ -13310,6 +13379,7 @@ public sealed partial class AwWorkbenchRuntime : IDisposable
         var firstSlug = result.Prompt.Length > 24 ? result.Prompt[..24] : result.Prompt;
         foreach (var agentId in result.AgentIds)
         {
+            if (FreeHandDefinition.IsFreeHand(agentId)) continue;
             var targetWorkdir = project.Path;
             string? workspaceId = null;
             if (result.CreateWorktrees && !string.IsNullOrWhiteSpace(project.Path))
@@ -15385,7 +15455,7 @@ public sealed partial class AwWorkbenchRuntime : IDisposable
             try
             {
                 var discovered = new List<(DateTimeOffset UpdatedAt, AwSessionItemRow Row)>();
-                foreach (var def in _agentCatalog.Definitions)
+                foreach (var def in ExternalAgentCatalog.Definitions)
                 {
                     if (_disposed || !sessionService.CanRead(def.Id))
                     {
@@ -15864,7 +15934,7 @@ public sealed partial class AwWorkbenchRuntime : IDisposable
                     ExplorerState,
                     _fileWatchBridge,
                     _platformServices.Dispatcher,
-                    _agentCatalog,
+                    ExternalAgentCatalog,
                     ActivityService,
                     _pluginHost?.TelemetryService);
                 bridge.Changed += (sender, args) => RunOnUi(() =>
@@ -16022,6 +16092,7 @@ public sealed partial class AwWorkbenchRuntime : IDisposable
                 if (item.Kind == ProjectItemKind.Agent
                     && item.Surface != AgentSurface.Terminal
                     && item.PendingTurn
+                    && !FreeHandDefinition.IsFreeHand(item.AgentId)
                     && string.IsNullOrWhiteSpace(item.ParentItemId)
                     && _projects.WasRestored(item.Id)
                     && (!string.IsNullOrWhiteSpace(item.AcpSessionId) || !string.IsNullOrWhiteSpace(item.Launch?.SessionId)))
@@ -16725,6 +16796,7 @@ public sealed partial class AwWorkbenchRuntime : IDisposable
         string workingDir)
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
+        if (FreeHandDefinition.IsFreeHand(state.AgentId) || FreeHandDefinition.IsFreeHand(sourceItem.AgentId)) return null;
         var def = _agentCatalog.Find(state.AgentId);
         if (def is null)
         {
@@ -16798,6 +16870,7 @@ public sealed partial class AwWorkbenchRuntime : IDisposable
         AwQuoteChip? initialQuote = null)
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
+        if (FreeHandDefinition.IsFreeHand(sourceState.AgentId)) return null;
         var workingDir = !string.IsNullOrWhiteSpace(sourceState.WorkingDirectory)
             ? sourceState.WorkingDirectory
             : ResolveWorkingDirectory(project, sourceItem.WorkspaceId, sourceItem.WorkingDirectory);
@@ -18103,10 +18176,11 @@ public sealed partial class AwWorkbenchRuntime : IDisposable
             foreach (var controller in _agentSessions.Values)
             {
                 var state = controller.State;
+                if (FreeHandDefinition.IsFreeHand(state.AgentId)) continue;
                 var projectItem = _projects.FindItem(controller.ItemId);
                 var activeDef = _agentCatalog.Find(state.AgentId);
                 var context = BuildEngineContext(project, state.AgentId, projectItem);
-                var candidates = SelectAvailableAcpEngines(activeDef, agentSettings);
+                var candidates = SelectAvailableAcpEngines(activeDef, agentSettings, projectItem);
                 state.Composer.EnginePicker.Engines.Clear();
 
                 var existingEngineModels = new HashSet<string>(
@@ -18115,6 +18189,7 @@ public sealed partial class AwWorkbenchRuntime : IDisposable
 
                 foreach (var def in candidates)
                 {
+                    if (AddFreeHandEngine(state.Composer.EnginePicker, def)) continue;
                     var isInstalled = _agentScanner?.Find(def.Id) is not null;
                     var isCurrent = string.Equals(def.Id, state.AgentId, StringComparison.OrdinalIgnoreCase);
                     state.Composer.EnginePicker.Engines.Add(new AwEngineTabItem(
@@ -18805,7 +18880,7 @@ public sealed partial class AwWorkbenchRuntime : IDisposable
         {
             api.SendPromptHandler = async (sessionId, text) =>
             {
-                if (!_agentSessions.TryGetValue(sessionId, out var ctrl) || string.IsNullOrWhiteSpace(text))
+                if (!_agentSessions.TryGetValue(sessionId, out var ctrl) || ctrl.FreeHand is not null || string.IsNullOrWhiteSpace(text))
                 {
                     return false;
                 }
@@ -19011,6 +19086,11 @@ public sealed partial class AwWorkbenchRuntime : IDisposable
         bool requireExplicitSurface,
         CancellationToken cancellationToken)
     {
+        if (FreeHandDefinition.IsFreeHand(request.AgentId))
+        {
+            throw new PluginApiException("Unsupported", AppLangResources.Get(AppLangResourceKind.FreeHandLocalOnly));
+        }
+
         var project = _projects.Current
             ?? throw new PluginApiException("NotFound", "No project is open.");
         if (requireExplicitSurface && !ProjectLocation.IsOnThisComputer(project))

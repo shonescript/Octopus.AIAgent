@@ -8,6 +8,7 @@
 @using Octopus.App.Account
 @using Octopus.App.Activity
 @using Octopus.App.AgentGui
+@using Octopus.App.AgentGui.FreeHand
 @using Octopus.App.AgentLauncher
 @using Octopus.App.Appearance.Overlays
 @using Octopus.App.Bots
@@ -85,7 +86,7 @@
                     <AwSettingsView AgentUpdates="@AgentUpdates"
                                     Settings="@settingsRuntime.Settings"
                                     ThemeService="@EffectiveThemeService"
-                                    AgentCatalog="@settingsRuntime.AgentCatalog"
+                                    AgentCatalog="@settingsRuntime.ExternalAgentCatalog"
                                     CustomizationService="@settingsRuntime.CustomizationService"
                                     RelayAccess="@settingsRuntime.RelayAccess"
                                     CloudAutoStartService="@settingsRuntime.CloudAutoStartService"
@@ -1164,7 +1165,7 @@
                               ThemeService="@EffectiveThemeService"
                               LayoutState="@EffectiveLayoutState"
                               ProjectService="@onboardingRuntime.ProjectService"
-                              AgentCatalog="@onboardingRuntime.AgentCatalog"
+                              AgentCatalog="@onboardingRuntime.ExternalAgentCatalog"
                               AgentScanner="@onboardingRuntime.AgentScanner"
                               PlatformServices="@onboardingRuntime.PlatformServices"
                               Chrome="@ChromeController"
@@ -2104,6 +2105,11 @@
                 if (session is not null && !string.IsNullOrWhiteSpace(session.AgentId))
                 {
                     var agentName = ResolveAgentName(session.AgentId);
+                    if (FreeHandDefinition.IsFreeHand(session.AgentId))
+                    {
+                        return $"{agentName} · {AppLangResources.Get(AppLangResourceKind.FreeHandBuiltIn)}";
+                    }
+
                     var supportsAcp = Runtime?.AgentCatalog.Find(session.AgentId)?.SupportsAcp == true;
                     return supportsAcp ? $"{agentName} · ACP" : agentName;
                 }
@@ -7135,6 +7141,19 @@
                 continue;
             }
 
+            if (FreeHandDefinition.IsFreeHand(preset.AgentId))
+            {
+                if (Runtime?.CanUseFreeHand(_launcherTargetWorkspaceId) == true)
+                {
+                    var name = ResolveAgentName(FreeHandDefinition.Id);
+                    list.Add(new AwLauncherPinnedPresetItem(
+                        preset.Id, FreeHandDefinition.Id, name, preset.CustomLabel ?? name,
+                        AppLangResources.Get(AppLangResourceKind.FreeHandBuiltIn)));
+                }
+
+                continue;
+            }
+
             if (Runtime is not null)
             {
                 var agentSettings = Runtime.Settings.Current.Agents;
@@ -7224,6 +7243,12 @@
 
     private void HandleLaunchPinnedPreset(AwLauncherPinnedPresetItem preset)
     {
+        if (FreeHandDefinition.IsFreeHand(preset.AgentId))
+        {
+            HandlePickLaunchAgent(FreeHandDefinition.Id);
+            return;
+        }
+
         string? accountId = null;
         if (!string.IsNullOrWhiteSpace(preset.BackendRef)
             && Octopus.Core.Agents.AgentBackendRefs.TryParseAccount(preset.BackendRef, out var parsedAccountId))
@@ -7276,7 +7301,7 @@
                 var remoteList = new List<AwLauncherAgentItem>(remoteAgents.Count);
                 foreach (var remoteAgent in remoteAgents)
                 {
-                    if (string.IsNullOrWhiteSpace(remoteAgent.Id))
+                    if (string.IsNullOrWhiteSpace(remoteAgent.Id) || FreeHandDefinition.IsFreeHand(remoteAgent.Id))
                     {
                         continue;
                     }
@@ -7309,6 +7334,11 @@
             var fallbackList = new List<AwLauncherAgentItem>(Runtime.AgentCatalog.Definitions.Count);
             foreach (var def in Runtime.AgentCatalog.Definitions)
             {
+                if (FreeHandDefinition.IsFreeHand(def.Id))
+                {
+                    continue;
+                }
+
                 fallbackList.Add(new AwLauncherAgentItem(
                     def.Id,
                     def.Name,
@@ -7351,6 +7381,18 @@
         var list = new List<AwLauncherAgentItem>();
         foreach (var def in Runtime.AgentCatalog.Definitions)
         {
+            if (FreeHandDefinition.IsFreeHand(def.Id))
+            {
+                if (Runtime.CanUseFreeHand(_launcherTargetWorkspaceId))
+                {
+                    list.Add(new AwLauncherAgentItem(
+                        def.Id, def.Name, def.SupportsAcp,
+                        IsDefault: FreeHandDefinition.IsFreeHand(defaultAgentId)));
+                }
+
+                continue;
+            }
+
             var profile = agentSettings.ProfileOf(def.Id);
             if (!profile.Enabled)
             {

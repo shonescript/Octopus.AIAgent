@@ -75,6 +75,7 @@ public sealed class AgentIcon : Component
         ["oz"] = ("#01A4FF", "O"),
         ["forge"] = ("#F97316", "F"),
         ["openclaw"] = ("#E11D48", "C"),
+        ["freehand"] = ("#087F8C", "F"),
     };
 
     public string? AgentId { get; set; }

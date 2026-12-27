@@ -5,6 +5,7 @@
 @using Octopus.Agents.Mcp
 @using Octopus.Agents.Providers
 @using Octopus.App.AgentGui
+@using Octopus.App.AgentGui.FreeHand
 @using Octopus.App.Common
 @using Octopus.App.Services
 @using Octopus.App.Shell
@@ -35,7 +36,7 @@
     }
 
     <!-- Sandbox execution banner (matches AgentLaunchPanel.axaml:50-65) -->
-    @if (HasSandboxBanner)
+    @if (HasSandboxBanner && !IsFreeHand)
     {
         <div class="octopus-launcher-sandbox-banner" data-slot="launcher-sandbox-banner">
             <Icon Document="@ArcIcons.Box" Size="12px" />
@@ -43,31 +44,40 @@
         </div>
     }
 
-    <!-- Unified Source Selector (Accounts + Compatible Managed Providers) + Manage Providers Link -->
-    <div class="octo-col" style="gap: 4px;" data-slot="launcher-backend-section">
-        <div class="octo-row-between" style="gap: 6px;">
-            <text class="octo-settings-group-header" style="padding: 0;">@AppLangResources.Get(AppLangResourceKind.BackendSourceLabel)</text>
-            @if (CanManageProviders)
+    @if (IsFreeHand)
+    {
+        <div class="octo-col" style="gap: 4px;" data-slot="launcher-freehand-preview">
+            <text class="octo-settings-group-header" style="padding: 0;">@AppLangResources.Get(AppLangResourceKind.FreeHandBuiltIn)</text>
+            <text class="octo-settings-row-desc">@AppLangResources.Get(FreeHandNotice)</text>
+        </div>
+    }
+    else
+    {
+        <div class="octo-col" style="gap: 4px;" data-slot="launcher-backend-section">
+            <div class="octo-row-between" style="gap: 6px;">
+                <text class="octo-settings-group-header" style="padding: 0;">@AppLangResources.Get(AppLangResourceKind.BackendSourceLabel)</text>
+                @if (CanManageProviders)
+                {
+                    <AwA.Arc.Button Variant="ButtonVariant.Ghost"
+                                    Size="ControlSize.Small"
+                                    data-action="manage-providers"
+                                    OnClick="@(_ => OnOpenProviderSettings?.Invoke())">
+                        @AppLangResources.Get(AppLangResourceKind.ProvidersManageMenu)
+                    </AwA.Arc.Button>
+                }
+            </div>
+            <AwA.Arc.Select Value="@SelectedBackend"
+                            ValueChanged="OnBackendChanged"
+                            Options="@_backendOptions"
+                            Size="ControlSize.Small" />
+            @if (IsTunnelSelected)
             {
-                <AwA.Arc.Button Variant="ButtonVariant.Ghost"
-                                Size="ControlSize.Small"
-                                data-action="manage-providers"
-                                OnClick="@(_ => OnOpenProviderSettings?.Invoke())">
-                    @AppLangResources.Get(AppLangResourceKind.ProvidersManageMenu)
-                </AwA.Arc.Button>
+                <div class="octopus-launcher-tunnel-banner" data-slot="launcher-tunnel-banner">
+                    <text>@AppLangResources.Get(AppLangResourceKind.BackendRemoteTunnelGroup)</text>
+                </div>
             }
         </div>
-        <AwA.Arc.Select Value="@SelectedBackend"
-                        ValueChanged="OnBackendChanged"
-                        Options="@_backendOptions"
-                        Size="ControlSize.Small" />
-        @if (IsTunnelSelected)
-        {
-            <div class="octopus-launcher-tunnel-banner" data-slot="launcher-tunnel-banner">
-                <text>@AppLangResources.Get(AppLangResourceKind.BackendRemoteTunnelGroup)</text>
-            </div>
-        }
-    </div>
+    }
 
     <!-- Model Search + Provider Tag Filter Chips + Real Per-Agent / Per-Provider Model List -->
     @if (HasModel)
@@ -342,7 +352,18 @@
                     </AwA.Arc.Button>
                 }
 
-                @if (SupportsAcp)
+                @if (IsFreeHand)
+                {
+                    <AwA.Arc.Button Variant="ButtonVariant.Primary"
+                                    Size="ControlSize.Small"
+                                    data-action="launch-gui"
+                                    Disabled="@(!CanLaunchFreeHand)"
+                                    OnClick="@(_ => Launch(AgentSurface.Gui))">
+                        <Icon Document="@ArcIcons.Play" Size="12px" />
+                        <span>@AppLangResources.Get(AppLangResourceKind.LaunchGui)</span>
+                    </AwA.Arc.Button>
+                }
+                else if (SupportsAcp)
                 {
                     var isTerminalDefault = DefaultSurface == AgentSurface.Terminal;
                     <AwA.Arc.Button Variant="@(isTerminalDefault ? ButtonVariant.Primary : ButtonVariant.Secondary)"
@@ -621,7 +642,16 @@
 
     private bool CanManageMcp => OnOpenMcpSettings is not null;
 
-    private bool CanPin => OnPinPreset is not null;
+    private bool IsFreeHand => FreeHandDefinition.IsFreeHand(_selectedAgentId);
+
+    private AppLangResourceKind FreeHandNotice =>
+        EffectiveCatalog is not DesktopAgentCatalog { Enabled: true } ? AppLangResourceKind.FreeHandDisabled
+        : IsSandboxActive ? AppLangResourceKind.FreeHandLocalOnly
+        : AppLangResourceKind.FreeHandPreview;
+
+    private bool CanLaunchFreeHand => FreeHandNotice == AppLangResourceKind.FreeHandPreview;
+
+    private bool CanPin => OnPinPreset is not null && (!IsFreeHand || CanLaunchFreeHand);
 
     private bool IsTunnelSelected => AgentBackendRefs.TryParseTunnel(SelectedBackend, out _);
 
@@ -630,7 +660,7 @@
         get
         {
             EnsureSynced();
-            return _activeDefinition is null || _activeDefinition.Capabilities.Model is not null;
+            return !IsFreeHand && (_activeDefinition is null || _activeDefinition.Capabilities.Model is not null);
         }
     }
 
@@ -895,6 +925,11 @@
     public void SelectPermission(string permissionId)
     {
         EnsureSynced();
+        if (IsFreeHand && permissionId is not (PermissionModes.Default or PermissionModes.Full))
+        {
+            return;
+        }
+
         SelectedPermission = string.IsNullOrWhiteSpace(permissionId) ? PermissionModes.Default : permissionId;
         Invalidate();
     }
@@ -1169,6 +1204,12 @@
         _accounts.Clear();
         _compatibleProviders.Clear();
         _backendOptions.Clear();
+        if (IsFreeHand)
+        {
+            _takeover = null;
+            SelectedBackend = "";
+            return;
+        }
 
         var def = _activeDefinition;
         if (def is not null && EffectiveAccountService is { } accountService)
@@ -1306,6 +1347,12 @@
     private void RebuildModels(bool preserveSelection)
     {
         _models.Clear();
+        if (IsFreeHand)
+        {
+            _modelProviderTags.Clear();
+            SelectedModelId = "";
+            return;
+        }
 
         var language = AppLangResources.CurrentLanguage;
         var defaultLabel = AppLangResources.Get(AppLangResourceKind.AgentDefault);
@@ -1576,6 +1623,17 @@
     private void RebuildPermissions(bool preserveSelection)
     {
         _permissionOptions.Clear();
+        if (IsFreeHand)
+        {
+            _permissionOptions.Add(new SelectOption(PermissionModes.Default, AppLangResources.Get(AppLangResourceKind.FreeHandAskEveryTime)));
+            _permissionOptions.Add(new SelectOption(PermissionModes.Full, AppLangResources.Get(AppLangResourceKind.PermissionFull)));
+            if (!preserveSelection || SelectedPermission != PermissionModes.Full)
+            {
+                SelectedPermission = PermissionModes.Default;
+            }
+
+            return;
+        }
 
         var permCap = _activeDefinition?.Capabilities.Permission;
         var language = AppLangResources.CurrentLanguage;
@@ -1646,6 +1704,10 @@
             : null;
 
         _mcpChoices.Clear();
+        if (IsFreeHand)
+        {
+            return;
+        }
 
         var sourceServers = _availableMcpServers ?? EffectiveSettings?.Current.Agents.McpServers;
         if (sourceServers is null || sourceServers.Count == 0)
@@ -2037,7 +2099,9 @@
             Id = Guid.NewGuid().ToString("N")[..12],
             CustomLabel = string.Join(" · ", parts),
             AgentId = _selectedAgentId,
-            BackendRef = SelectedBackend == FollowTakeover && _takeover is { } binding
+            BackendRef = IsFreeHand
+                ? FreeHandDefinition.PreviewBackend
+                : SelectedBackend == FollowTakeover && _takeover is { } binding
                 ? AgentBackendRefs.Provider(binding.ProviderId)
                 : string.IsNullOrWhiteSpace(SelectedBackend)
                 ? AgentBackendRefs.Account(AgentAccountRecord.DefaultId)
@@ -2051,10 +2115,15 @@
     private void Launch(AgentSurface requestedSurface)
     {
         EnsureSynced();
+        if (IsFreeHand && (requestedSurface != AgentSurface.Gui || !CanLaunchFreeHand))
+        {
+            return;
+        }
+
         var effectiveSurface = SupportsAcp ? requestedSurface : AgentSurface.Terminal;
         // Preserve explicit "Official Default" selection as account:default so it does not silently
         // fall back to a default CoWork / managed provider at launch time.
-        var backendRef = SelectedBackend == FollowTakeover ? null : string.IsNullOrWhiteSpace(SelectedBackend)
+        var backendRef = IsFreeHand || SelectedBackend == FollowTakeover ? null : string.IsNullOrWhiteSpace(SelectedBackend)
             ? AgentBackendRefs.Account(AgentAccountRecord.DefaultId)
             : SelectedBackend;
         string? accountId = null;

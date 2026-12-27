@@ -1,6 +1,7 @@
 using System.Globalization;
 using Octopus.Acp.Process;
 using Octopus.Agents;
+using Octopus.App.AgentGui.FreeHand;
 using Octopus.App.Bots;
 using Octopus.App.Collab;
 using Octopus.App.Explorer;
@@ -71,7 +72,7 @@ public sealed class AwCollabBridge
     public void RegisterSession(ICollabSessionBridge bridge)
     {
         ArgumentNullException.ThrowIfNull(bridge);
-        if (string.IsNullOrWhiteSpace(bridge.ItemId))
+        if (string.IsNullOrWhiteSpace(bridge.ItemId) || FreeHandDefinition.IsFreeHand(bridge.AgentId))
         {
             return;
         }
@@ -209,6 +210,7 @@ public sealed class AwCollabBridge
 
         foreach (var def in _catalog.Definitions)
         {
+            if (FreeHandDefinition.IsFreeHand(def.Id)) continue;
             var profile = agentSettings?.ProfileOf(def.Id);
             if (profile is not null && !profile.Enabled)
             {
@@ -313,6 +315,7 @@ public sealed class AwCollabBridge
                     : SearchMentionAgents();
                 foreach (var agent in deviceAgents)
                 {
+                    if (FreeHandDefinition.IsFreeHand(agent.AgentId)) continue;
                     var target = CollabMentionKinds.DeviceAgentTarget(hostId, agent.AgentId);
                     var display = $"{deviceName}/{agent.Name}";
                     if (q.Length > 0
@@ -1140,7 +1143,7 @@ public sealed class AwCollabBridge
         && !project.Id.StartsWith(BotService.BackingProjectPrefix, StringComparison.Ordinal);
 
     private static bool IsCollabSessionItem(ProjectItem item) =>
-        item.Kind is ProjectItemKind.Agent or ProjectItemKind.Terminal;
+        item.Kind is ProjectItemKind.Agent or ProjectItemKind.Terminal && !FreeHandDefinition.IsFreeHand(item.AgentId);
 
     private static string? ResolveBranch(Project project, ProjectItem item) =>
         item.WorkspaceId is { } workspaceId

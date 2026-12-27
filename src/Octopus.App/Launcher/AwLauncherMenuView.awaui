@@ -1,5 +1,6 @@
 @namespace Octopus.App.AgentLauncher
 @using Octopus.Agents
+@using Octopus.App.AgentGui.FreeHand
 @using Octopus.App.Common
 @using Octopus.App.Plugins
 @using Octopus.App.Services
@@ -88,6 +89,13 @@
             <text class="octopus-launcher-section-heading">@AppLangResources.Get(AppLangResourceKind.SettingsNavAgents)</text>
         }
 
+        @if (!ShowRemoteNote && !IsRemoteHostProject && AgentCatalog is DesktopAgentCatalog { HasFreeHandConflict: true })
+        {
+            <div data-slot="launcher-freehand-conflict" style="padding: 6px 8px;">
+                <text class="octo-settings-row-desc">@AppLangResources.Get(AppLangResourceKind.FreeHandIdConflict)</text>
+            </div>
+        }
+
         @if (ShowRemoteNote)
         {
             <div data-slot="launcher-remote-note" style="padding: 6px 8px;">
@@ -131,6 +139,7 @@
             {
                 var captured = item;
                 var isExpanded = string.Equals(ExpandedAgentId, captured.Id, StringComparison.Ordinal);
+                var isFreeHand = FreeHandDefinition.IsFreeHand(captured.Id);
                 <div @key="@captured.Id"
                      class="@(isExpanded ? "octopus-launcher-row active" : "octopus-launcher-row")"
                      style="gap: 5px; padding: 0 4px 0 8px;"
@@ -141,12 +150,18 @@
                     <AgentIcon AgentId="@captured.Id" AgentName="@captured.Name" Size="15" />
                     <text class="octopus-launcher-row-label" style="margin-left: 2px;">@captured.Name</text>
 
-                    @if (!string.IsNullOrWhiteSpace(captured.SourceBadge))
+                    @if (isFreeHand)
+                    {
+                        <span class="octopus-launcher-badge accent" style="padding: 1px 4px; font-size: 9.5px;">
+                            @AppLangResources.Get(AppLangResourceKind.FreeHandBuiltIn)
+                        </span>
+                    }
+                    else if (!string.IsNullOrWhiteSpace(captured.SourceBadge))
                     {
                         <span class="octopus-launcher-badge accent" style="padding: 1px 4px; font-size: 9.5px; max-width: 72px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;">@captured.SourceBadge</span>
                     }
 
-                    @if (captured.SupportsAcp)
+                    @if (captured.SupportsAcp && !isFreeHand)
                     {
                         <span class="octopus-launcher-badge" style="padding: 1px 4px; font-size: 9.5px;">ACP</span>
                     }
@@ -412,6 +427,11 @@
 
     private AgentSurface ResolveDefaultSurface(string agentId)
     {
+        if (FreeHandDefinition.IsFreeHand(agentId))
+        {
+            return AgentSurface.Gui;
+        }
+
         var def = AgentCatalog?.Find(agentId);
         if (def?.SupportsAcp == false)
         {

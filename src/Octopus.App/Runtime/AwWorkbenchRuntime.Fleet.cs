@@ -2,16 +2,18 @@ using System.Collections.Concurrent;
 using System.IO.Compression;
 using System.Text.Json.Nodes;
 using AwAUI.Platform;
+using Octopus.Agents;
 using Octopus.App.Activity;
 using Octopus.App.AgentGui;
+using Octopus.App.AgentGui.FreeHand;
 using Octopus.App.Composition;
 using Octopus.App.Dialogs;
 using Octopus.App.Fleet;
 using Octopus.App.Localization;
 using Octopus.App.Remote;
+using Octopus.App.Services;
 using Octopus.App.Services.Workspaces;
 using Octopus.App.Sidebar;
-using Octopus.Agents;
 using Octopus.Core.Agents;
 using Octopus.Core.Fleet;
 using Octopus.Core.Projects;
@@ -20,7 +22,6 @@ using Octopus.Platform;
 using Octopus.Plugins.Catalog;
 using Octopus.Plugins.Runtime;
 using Octopus.Remote.Protocol;
-using Octopus.App.Services;
 using Octopus.Ssh;
 
 namespace Octopus.App.Runtime;
@@ -238,13 +239,14 @@ public sealed partial class AwWorkbenchRuntime : IFleetHost
         double? Left(string id) => quota is not null && quota.TryGetValue(id, out var left) ? left : null;
         if (hostId is not null)
         {
-            return [.. (clients?.AgentsOf(hostId) ?? []).Where(static a => a.SupportsAcp)
+            return [.. (clients?.AgentsOf(hostId) ?? []).Where(static a => a.SupportsAcp && !FreeHandDefinition.IsFreeHand(a.Id))
                 .Select(a => new FleetAgent(a.Id, string.IsNullOrWhiteSpace(a.Name) ? a.Id : a.Name, Left(a.Id)))];
         }
 
         return key != DeviceKeys.Local
             ? []
-            : [.. (AgentScanner?.Current.Installations ?? []).Select(a => _agentCatalog.Find(a.AgentId)).OfType<AgentDefinition>().Where(static a => a.SupportsAcp)
+            : [.. (AgentScanner?.Current.Installations ?? []).Select(a => _agentCatalog.Find(a.AgentId)).OfType<AgentDefinition>()
+                .Where(static a => a.SupportsAcp && !FreeHandDefinition.IsFreeHand(a.Id))
                 .Select(a => new FleetAgent(a.Id, a.Name, Left(a.Id)))];
     }
 
@@ -369,6 +371,12 @@ public sealed partial class AwWorkbenchRuntime : IFleetHost
     public async Task<string?> DispatchAsync(FleetDispatch dispatch, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(dispatch);
+        if (FreeHandDefinition.IsFreeHand(dispatch.AgentId)
+            || (dispatch.SessionId is { } id && FreeHandDefinition.IsFreeHand(_projects.FindItem(id)?.AgentId)))
+        {
+            return AppLangResources.Get(AppLangResourceKind.FreeHandLocalOnly);
+        }
+
         // The project is already on the machine: nothing has to be sent there, and the result stays there.
         var atHome = dispatch.SessionId is null ? _projects.Projects.FirstOrDefault(p => p.Id == dispatch.ProjectId && DeviceKeys.Of(p) == dispatch.DeviceKey) : null;
         if (dispatch.DeviceKey == DeviceKeys.Local)
@@ -398,7 +406,7 @@ public sealed partial class AwWorkbenchRuntime : IFleetHost
 
     public FleetAgentModels ReadAgentModels(string deviceKey, string agentId, string? projectId = null)
     {
-        if (string.IsNullOrWhiteSpace(agentId))
+        if (string.IsNullOrWhiteSpace(agentId) || FreeHandDefinition.IsFreeHand(agentId))
         {
             return FleetAgentModels.Empty;
         }
@@ -888,7 +896,8 @@ public sealed partial class AwWorkbenchRuntime : IFleetHost
         var isWindows = device.Os == "windows";
         return
         [
-            .. _agentCatalog.Definitions.Where(a => a.SupportsAcp && device.Agents.All(i => i.Id != a.Id)).OrderBy(static a => a.Name, StringComparer.CurrentCultureIgnoreCase)
+            .. _agentCatalog.Definitions.Where(a => a.SupportsAcp && !FreeHandDefinition.IsFreeHand(a.Id) && device.Agents.All(i => i.Id != a.Id))
+                .OrderBy(static a => a.Name, StringComparer.CurrentCultureIgnoreCase)
                 .Select(a => new FleetInstallable(a.Id, a.Name, CommandOf(a))),
         ];
 
@@ -900,7 +909,7 @@ public sealed partial class AwWorkbenchRuntime : IFleetHost
     }
 
     public async Task<string?> PlanInstallAsync(string agentId) =>
-        AwAppHost.TryGet<IAgentInstaller>() is { } installer && _agentCatalog.Find(agentId) is { } agent
+        !FreeHandDefinition.IsFreeHand(agentId) && AwAppHost.TryGet<IAgentInstaller>() is { } installer && _agentCatalog.Find(agentId) is { } agent
             ? (await installer.PlanAsync(agent).ConfigureAwait(false))?.CommandLine
             : null;
 
