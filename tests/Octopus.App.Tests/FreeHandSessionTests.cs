@@ -9,6 +9,7 @@ using Octopus.App.AgentGui.Live;
 using Octopus.App.Collab;
 using Octopus.App.Localization;
 using Octopus.Core.Agents;
+using Octopus.FreeHand;
 using Xunit;
 
 namespace Octopus.App.Tests;
@@ -16,12 +17,12 @@ namespace Octopus.App.Tests;
 public sealed class FreeHandSessionTests
 {
     [Fact]
-    public async Task Preview_submits_once_and_emits_two_text_segments_around_one_simulated_tool()
+    public async Task Responses_turn_submits_once_streams_text_around_a_denied_tool_and_reports_usage_once()
     {
         var ct = TestContext.Current.CancellationToken;
         using var app = AwTestApp.Fresh();
-        var validations = 0;
-        await using var session = new FreeHandSession(() => validations++, TimeProvider.System);
+        var fixture = new ModelFixture();
+        await using var session = fixture.CreateSession(app.Paths.Root);
         await using var transport = new AwAcpAgentTransport((_, _, _) => Task.FromResult<IAcpSession>(session));
         var events = new List<AcpRuntimeEvent>();
         transport.EventReceived += events.Add;
@@ -40,8 +41,17 @@ public sealed class FreeHandSessionTests
 
         var accepted = 0;
         var result = await transport.PromptAsync("测试", onPromptWritten: () => accepted++, cancellationToken: ct);
-        Assert.Equal(1, validations);
+        Assert.Equal(1, fixture.SecretReads);
         Assert.Equal(1, accepted);
+        Assert.NotNull(result.Usage);
+        Assert.Equal(13, result.Usage.TotalTokens);
+        Assert.Equal(4, result.Usage.CachedReadTokens);
+        var turn = Assert.Single(fixture.Turns);
+        Assert.Equal("测试", turn.WirePrompt);
+        Assert.Equal(FreeHandProtocol.Responses, turn.Protocol);
+        Assert.Equal(app.Paths.Root, turn.WorkingDirectory);
+        Assert.Equal(Path.Combine(app.Paths.Root, start.SessionId), turn.ContextDirectory);
+        Assert.True(turn.SimulateBash);
         Assert.Equal("end_turn", result.StopReason);
         Assert.False(session.IsAwaitingIdle);
         Assert.All(events, e =>
@@ -54,15 +64,16 @@ public sealed class FreeHandSessionTests
         var pending = Assert.IsType<AcpToolCallEvent>(events[1]);
         var done = Assert.IsType<AcpToolCallEvent>(events[2]);
         var last = Assert.IsType<AcpTextDeltaEvent>(events[3]);
-        Assert.Equal(AppLangResources.Get(AppLangResourceKind.FreeHandPreviewStart), first.Text);
+        Assert.Equal("前", first.Text);
         Assert.NotEqual(first.MessageId, last.MessageId);
         Assert.Equal("bash", pending.Update.Name);
         Assert.Equal("pending", pending.Update.Status);
         Assert.Equal(pending.Update.ToolCallId, done.Update.ToolCallId);
-        Assert.Equal("completed", done.Update.Status);
-        Assert.Equal(0, done.Update.ExitCode);
-        Assert.Equal("FreeHand", done.Update.Stdout);
-        Assert.Equal(AppLangResources.Get(AppLangResourceKind.FreeHandPreviewEnd), last.Text);
+        Assert.Equal("failed", done.Update.Status);
+        Assert.Null(done.Update.ExitCode);
+        Assert.Null(done.Update.Stdout);
+        Assert.Equal(AppLangResources.Get(AppLangResourceKind.FreeHandBashDenied), done.Update.Stderr);
+        Assert.Equal("后", last.Text);
         Assert.False(session.ProcessExited.IsCompleted);
         await session.CloseSessionAsync(ct);
         await session.CloseSessionAsync(ct);
@@ -75,7 +86,8 @@ public sealed class FreeHandSessionTests
     {
         var ct = TestContext.Current.CancellationToken;
         using var app = AwTestApp.Fresh();
-        await using var session = new FreeHandSession(static () => { }, TimeProvider.System);
+        var fixture = new ModelFixture { BlockFirstTurn = true };
+        await using var session = fixture.CreateSession(app.Paths.Root);
         await session.StartAsync(app.Paths.Root, cancellationToken: ct);
         var events = new List<AcpRuntimeEvent>();
         session.EventReceived += events.Add;
@@ -86,15 +98,20 @@ public sealed class FreeHandSessionTests
         var accepted = 0;
         await Assert.ThrowsAsync<AcpPriorTurnNotIdleException>(
             () => session.PromptWithSubmissionCallbackAsync("too early", null, () => accepted++, ct));
+        await Assert.ThrowsAsync<InvalidOperationException>(() => session.SetModelAsync("other", ct));
         await Task.WhenAll(session.CancelAsync(), session.CancelAsync());
         await Assert.ThrowsAnyAsync<OperationCanceledException>(() => active);
         await idle;
         Assert.Equal(0, accepted);
         Assert.False(session.IsAwaitingIdle);
-        Assert.DoesNotContain(events, e => e is AcpToolCallEvent { Update.Status: "completed" });
+        Assert.DoesNotContain(events, e => e is AcpTextDeltaEvent { Text: "后" });
 
+        await session.SetModelAsync("other", ct);
         var next = await session.PromptWithSubmissionCallbackAsync("next", null, () => accepted++, ct);
         Assert.Equal("end_turn", next.StopReason);
+        Assert.Equal("other", fixture.Turns[1].Model);
+        Assert.Equal(fixture.Turns[0].SessionId, fixture.Turns[1].SessionId);
+        Assert.Equal(2, fixture.SecretReads);
         Assert.Equal(1, accepted);
         Assert.Equal(2, events.OfType<AcpToolCallEvent>().Select(static e => e.Update.ToolCallId).Distinct().Count());
     }
@@ -104,7 +121,8 @@ public sealed class FreeHandSessionTests
     {
         var ct = TestContext.Current.CancellationToken;
         using var app = AwTestApp.Fresh();
-        await using var session = new FreeHandSession(static () => throw new InvalidOperationException(), TimeProvider.System);
+        var fixture = new ModelFixture();
+        await using var session = fixture.CreateSession(app.Paths.Root);
         await Assert.ThrowsAsync<NotSupportedException>(() => session.StartAsync(app.Paths.Root, resumeSessionId: "old", cancellationToken: ct));
         Assert.False(session.IsConnected);
         await session.StartAsync(app.Paths.Root, cancellationToken: ct);
@@ -113,10 +131,33 @@ public sealed class FreeHandSessionTests
             session.PromptWithSubmissionCallbackAsync("image", [new() { Kind = "image" }], () => accepted++, ct));
         await Assert.ThrowsAsync<NotSupportedException>(() =>
             session.PromptWithSubmissionCallbackAsync("network", [new() { Path = "//server/share" }], () => accepted++, ct));
+        fixture.Endpoint = "https://changed.example.invalid";
         await Assert.ThrowsAsync<InvalidOperationException>(() =>
-            session.PromptWithSubmissionCallbackAsync("no longer local", null, () => accepted++, ct));
+            session.PromptWithSubmissionCallbackAsync("changed endpoint", null, () => accepted++, ct));
+        Assert.Equal(0, fixture.SecretReads);
+        Assert.Empty(fixture.Turns);
         Assert.Equal(0, accepted);
         Assert.False(session.IsAwaitingIdle);
+    }
+
+    [Fact]
+    public async Task Failed_request_does_not_expose_provider_diagnostics_or_accept_the_turn_twice()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        using var app = AwTestApp.Fresh();
+        var fixture = new ModelFixture { FailFirstTurn = true };
+        await using var session = fixture.CreateSession(app.Paths.Root);
+        await session.StartAsync(app.Paths.Root, cancellationToken: ct);
+        var accepted = 0;
+        var error = await Assert.ThrowsAsync<InvalidOperationException>(() =>
+            session.PromptWithSubmissionCallbackAsync("first", null, () => accepted++, ct));
+        Assert.Equal(AppLangResources.Get(AppLangResourceKind.FreeHandRequestFailed), error.Message);
+        Assert.DoesNotContain("private diagnostic", error.ToString(), StringComparison.Ordinal);
+        Assert.Single(fixture.Turns);
+        Assert.Equal(1, accepted);
+        Assert.False(session.IsAwaitingIdle);
+        await session.PromptAsync("second", cancellationToken: ct);
+        Assert.Equal(2, fixture.SecretReads);
     }
 
     [Fact]
@@ -177,6 +218,44 @@ public sealed class FreeHandSessionTests
         Assert.Single(recording.Submissions);
     }
 
+    private sealed class ModelFixture : IFreeHandLoop
+    {
+        internal List<FreeHandTurn> Turns { get; } = [];
+        internal bool BlockFirstTurn { get; init; }
+        internal bool FailFirstTurn { get; init; }
+        internal int SecretReads { get; private set; }
+        internal string Endpoint { get; set; } = "https://example.invalid";
+
+        internal FreeHandSession CreateSession(string root) => new(Resolve("model"), root, root, Resolve, ReadSecretAsync, this);
+
+        private FreeHandBackend Resolve(string? model) =>
+            new(BackendRef: "provider:p", ProviderId: "p", DisplayName: "Provider", Protocol: ProviderProtocol.OpenAIResponses,
+                Endpoint: Endpoint, ModelId: model ?? "model",
+                Models: [new("model", "Model", null, "Provider"), new("other", "Other", null, "Provider")],
+                Headers: new Dictionary<string, string>());
+
+        private Task<string?> ReadSecretAsync(FreeHandBackend backend, CancellationToken cancellationToken)
+        {
+            SecretReads++;
+            return Task.FromResult<string?>(null);
+        }
+
+        public async Task<TurnUsage> RunAsync(
+            string endpoint, string? apiKey, FreeHandTurn turn, IFreeHandTurnHost host, CancellationToken cancellationToken)
+        {
+            Turns.Add(turn);
+            turn.OnAccepted?.Invoke();
+            if (FailFirstTurn && Turns.Count == 1) throw new InvalidDataException("private diagnostic");
+            await host.WriteTextAsync("first", "前", cancellationToken);
+            var result = await host.InvokeBashAsync(new BashRequest(turn.TurnId, "1", "printf test", "", 10, false), cancellationToken);
+            Assert.Equal(BashStatus.Denied, result.Status);
+            Assert.Null(result.ExitCode);
+            if (BlockFirstTurn && Turns.Count == 1) await Task.Delay(Timeout.Infinite, cancellationToken);
+            await host.WriteTextAsync("last", "后", cancellationToken);
+            return new TurnUsage(10, 3, 4);
+        }
+    }
+
     private sealed class RecordingSession : IAcpSession, IFreeHandPromptSession
     {
         public List<FreeHandSubmission> Submissions { get; } = [];
@@ -213,7 +292,8 @@ public sealed class FreeHandSessionTests
         public Task SetModeAsync(string modeId, CancellationToken cancellationToken) => throw new NotSupportedException();
         public Task SetModelAsync(string modelId, CancellationToken cancellationToken) => throw new NotSupportedException();
         public Task SetConfigOptionAsync(string configId, string value, CancellationToken cancellationToken) => throw new NotSupportedException();
-        public Task SetBooleanConfigOptionAsync(string configId, bool value, CancellationToken cancellationToken) => throw new NotSupportedException();
+        public Task SetBooleanConfigOptionAsync(string configId, bool value, CancellationToken cancellationToken) =>
+            throw new NotSupportedException();
         public ValueTask DisposeAsync() => ValueTask.CompletedTask;
     }
 }

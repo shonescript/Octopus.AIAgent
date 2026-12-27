@@ -1725,7 +1725,7 @@ public sealed partial class AwAcpSessionController : ICollabSessionBridge, IAsyn
             explicitInitialPermissionId = NormalizeSessionPermission(explicitInitialPermissionId ?? State.Composer.SelectedPermissionId);
         }
 
-        var launchBackendRef = ConfiguredBackendRef;
+        var launchBackendRef = isFreeHand ? FreeHand?.BackendRef : ConfiguredBackendRef;
 
         var request = new AwAgentTransportStartRequest(
             AgentId: State.AgentId,
@@ -1822,7 +1822,7 @@ public sealed partial class AwAcpSessionController : ICollabSessionBridge, IAsyn
             transport,
             started,
             rawInitialModelId,
-            isFreeHand ? null : effectiveInitialModelId,
+            effectiveInitialModelId,
             preserveCustomModel,
             explicitInitialEffortId,
             explicitInitialFastMode,
@@ -2609,7 +2609,7 @@ public sealed partial class AwAcpSessionController : ICollabSessionBridge, IAsyn
                     throw new InvalidOperationException(AppLangResources.Get(AppLangResourceKind.AgentGuiErrorRemoteActive));
                 }
             }
-            else if (IsConnectInFlight || (_transport is not { IsConnected: true } && _hasStartedOnce))
+            else if (IsConnectInFlight || (_transport is not { IsConnected: true } && (_hasStartedOnce || IsFreeHand)))
             {
                 if (sourcePayload is not null && IsConnectInFlight)
                 {
@@ -3230,9 +3230,27 @@ public sealed partial class AwAcpSessionController : ICollabSessionBridge, IAsyn
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
         ArgumentException.ThrowIfNullOrWhiteSpace(modelId);
-        if (IsFreeHand) throw new NotSupportedException(AppLangResources.Get(AppLangResourceKind.FreeHandUnsupported));
-
         var normalized = modelId.Trim();
+        if (IsFreeHand)
+        {
+            if (_transport is { IsConnected: true } session)
+            {
+                // Only commit a model selection after the session has revalidated the provider and the idle state.
+                await session.SetModelAsync(normalized, cancellationToken).ConfigureAwait(false);
+                lock (_modelSyncGate)
+                {
+                    _confirmedTransportModelId = normalized;
+                }
+            }
+            else
+            {
+                ConfiguredInitialModelId = normalized;
+            }
+
+            SyncSelectedModelOnUi(normalized);
+            return;
+        }
+
         lock (_modelSyncGate)
         {
             _pendingModelId = normalized;

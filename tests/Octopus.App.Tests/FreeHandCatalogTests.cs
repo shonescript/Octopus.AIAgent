@@ -1,6 +1,7 @@
 using AwAUI;
 using Microsoft.Extensions.DependencyInjection;
 using Octopus.Agents;
+using Octopus.Agents.Providers;
 using Octopus.App.AgentGui.FreeHand;
 using Octopus.App.AgentLauncher;
 using Octopus.App.Common.Icons;
@@ -8,6 +9,8 @@ using Octopus.App.Composition;
 using Octopus.App.Localization;
 using Octopus.App.Shell;
 using Octopus.Core.Agents;
+using Octopus.Core.Projects;
+using Octopus.Platform;
 using Octopus.Storage;
 using Xunit;
 
@@ -18,7 +21,7 @@ public sealed class FreeHandCatalogTests
     [Theory]
     [InlineData("launcher-agent-row")]
     [InlineData("launcher-pinned-preset")]
-    public async Task Shell_launcher_opens_the_local_preview_without_any_installed_agents(string slot)
+    public async Task Shell_launcher_opens_FreeHand_without_any_installed_agents(string slot)
     {
         var token = TestContext.Current.CancellationToken;
         using var host = await LiveRuntimeTestHost.StartAsync(token, static services =>
@@ -30,12 +33,17 @@ public sealed class FreeHandCatalogTests
         var directory = Directory.CreateDirectory(Path.Combine(host.Root, "project"));
         var project = await runtime.AddProjectAsync(directory.FullName, cancellationToken: token);
         runtime.Settings.Update(static settings => settings.Agents.DefaultSurface = AgentSurface.Terminal);
-        AwAppHost.Get<IProviderStore>().Update(static document => document.PinnedPresets.Add(new()
+        AwAppHost.Get<IProviderStore>().Update(static document =>
         {
-            Id = "preview",
-            AgentId = "FreeHand",
-            BackendRef = FreeHandDefinition.PreviewBackend,
-        }));
+            document.Providers.Add(CreateProvider());
+            document.PinnedPresets.Add(new()
+            {
+                Id = "preset",
+                AgentId = "FreeHand",
+                BackendRef = "provider:direct",
+                ModelId = "model",
+            });
+        });
 
         using var session = AwTestApp.Fresh();
         runtime.OpenLauncher();
@@ -50,7 +58,12 @@ public sealed class FreeHandCatalogTests
         var item = Assert.Single(project.Items);
         Assert.Equal("freehand", item.AgentId);
         Assert.Equal(AgentSurface.Gui, item.Surface);
-        Assert.Null(item.Launch?.BackendRef);
+        if (slot == "launcher-pinned-preset")
+        {
+            Assert.Equal("provider:direct", item.Launch?.BackendRef);
+            Assert.Equal("model", item.Launch?.Model);
+        }
+
         Assert.Null(item.Launch?.AccountId);
         Assert.NotNull(runtime.FindAgentSession(item.Id)?.FreeHand);
     }
@@ -75,6 +88,7 @@ public sealed class FreeHandCatalogTests
         Assert.False(agent.Capabilities.ExtraArgs);
         Assert.Null(agent.CliMcp);
         Assert.Null(agent.Accounts);
+        Assert.Equal([ProviderProtocolNames.OpenAIResponses], agent.ProviderSupport?.Protocols);
         Assert.NotNull(agent.Capabilities.Prompt);
         Assert.True(agent.Capabilities.Model?.AllowCustom);
         Assert.Null(agent.Capabilities.Model?.Discover);
@@ -118,10 +132,12 @@ public sealed class FreeHandCatalogTests
     }
 
     [Fact]
-    public void Launch_panel_exposes_only_preview_controls_and_never_uses_terminal_or_account_defaults()
+    public void Launch_panel_lists_direct_Responses_providers_without_terminal_or_account_defaults()
     {
         using var session = AwTestApp.Fresh();
         using var desktop = new DesktopAgentCatalog(new AgentCatalog(session.Paths), enabled: true);
+        using var store = new JsonProviderStore(session.Paths);
+        using var providers = new ModelProviderService(store, new MemorySecretStore());
         session.Settings.Update(static settings =>
         {
             settings.Agents.DefaultSurface = AgentSurface.Terminal;
@@ -133,6 +149,8 @@ public sealed class FreeHandCatalogTests
         {
             SelectedAgentId = "freehand",
             AgentCatalog = desktop,
+            ProviderStore = store,
+            ProviderService = providers,
             DefaultSurface = AgentSurface.Terminal,
             SettingsStore = session.Settings,
             AvailableMcpServers = [new() { Name = "unused", Command = "unused" }],
@@ -141,12 +159,32 @@ public sealed class FreeHandCatalogTests
         };
         using var mounted = session.MountNode(panel, new Size(460, 640));
 
-        Assert.NotNull(mounted.FindByAttribute("data-slot", "launcher-freehand-preview"));
+        Assert.NotNull(mounted.FindByAttribute("data-slot", "launcher-freehand-notice"));
         Assert.NotNull(mounted.FindByAttribute("data-slot", "launcher-prompt-section"));
         Assert.Null(mounted.FindByAttribute("data-action", "launch-terminal"));
         Assert.Null(mounted.FindByAttribute("data-slot", "launcher-model-section"));
-        Assert.Null(mounted.FindByAttribute("data-slot", "launcher-backend-section"));
+        Assert.NotNull(mounted.FindByAttribute("data-slot", "launcher-backend-section"));
         Assert.Empty(panel.CurrentBackendOptions);
+        panel.LaunchSurface(AgentSurface.Gui);
+        Assert.Null(submitted);
+        store.Update(static doc => doc.Providers.AddRange([
+            CreateProvider("chat", ProviderProtocol.OpenAIChat),
+            CreateProvider("off", enabled: false),
+            CreateProvider(CoWorkProviderIds.OpenAIResponses),
+            CreateProvider(TeamProviderIds.OpenAIResponses("team")),
+            CreateProvider(),
+        ]));
+        session.PumpFrames(2);
+        Assert.Equal("provider:direct", Assert.Single(panel.CurrentBackendOptions).Value);
+        panel.SelectBackend("tunnel:direct");
+        panel.LaunchSurface(AgentSurface.Gui);
+        Assert.Null(submitted);
+        panel.SelectBackend("provider:direct");
+        Assert.Equal("model", Assert.Single(panel.CurrentModels).Id);
+        panel.SetModelQuery("custom-model");
+        session.PumpFrames(2);
+        mounted.ClickAttribute("data-model-id", "custom-model");
+        Assert.Equal("custom-model", panel.CurrentSelectedModelId);
         Assert.Empty(panel.CurrentMcpChoices);
         Assert.Equal([PermissionModes.Default, PermissionModes.Full], panel.CurrentPermissionOptions.Select(static option => option.Value));
         Assert.Equal(AppLangResources.Get(AppLangResourceKind.FreeHandAskEveryTime), panel.CurrentSelectedPermissionLabel);
@@ -156,7 +194,8 @@ public sealed class FreeHandCatalogTests
         Assert.Null(submitted);
 
         mounted.ClickAttribute("data-action", "pin-preset");
-        Assert.Equal(FreeHandDefinition.PreviewBackend, pinned?.BackendRef);
+        Assert.Equal("provider:direct", pinned?.BackendRef);
+        Assert.Equal("custom-model", pinned?.ModelId);
         panel.SelectPermission(PermissionModes.Full);
         session.PumpFrames(2);
         mounted.ClickAttribute("data-action", "launch-gui");
@@ -164,15 +203,111 @@ public sealed class FreeHandCatalogTests
         Assert.Equal(AgentSurface.Gui, submitted.Surface);
         Assert.Equal(PermissionModes.Full, submitted.Permission);
         Assert.Null(submitted.AccountId);
-        Assert.Null(submitted.BackendRef);
+        Assert.Equal("provider:direct", submitted.BackendRef);
         Assert.Null(submitted.EnabledMcpServerIds);
-        Assert.Null(submitted.ModelId);
+        Assert.Equal("custom-model", submitted.ModelId);
+
+        submitted = null;
+        store.Update(static doc =>
+        {
+            doc.Providers.Add(CreateProvider("other"));
+            doc.Providers.RemoveAll(static p => p.Id == "direct");
+        });
+        session.PumpFrames(2);
+        Assert.NotNull(mounted.FindByAttribute("data-slot", "launcher-freehand-notice"));
+        panel.LaunchSurface(AgentSurface.Gui);
+        Assert.Null(submitted);
+        panel.SelectBackend("provider:other");
+        panel.LaunchSurface(AgentSurface.Gui);
+        Assert.Equal("provider:other", submitted?.BackendRef);
 
         panel.SelectedAgentId = "codex";
         session.PumpFrames(2);
         Assert.NotNull(mounted.FindByAttribute("data-action", "launch-terminal"));
         Assert.NotNull(mounted.FindByAttribute("data-slot", "launcher-backend-section"));
     }
+
+    [Fact]
+    public void Launch_panel_requires_a_choice_between_providers_and_does_not_carry_models_between_them()
+    {
+        using var session = AwTestApp.Fresh();
+        using var desktop = new DesktopAgentCatalog(new AgentCatalog(session.Paths), enabled: true);
+        using var store = new JsonProviderStore(session.Paths);
+        store.Update(static document => document.Providers.AddRange([CreateProvider(), CreateProvider("other")]));
+        var panel = new AwAgentLaunchPanel
+        {
+            SelectedAgentId = "freehand",
+            AgentCatalog = desktop,
+            ProviderStore = store,
+            SettingsStore = session.Settings,
+        };
+        using var mounted = session.MountNode(panel, new Size(460, 640));
+        Assert.Empty(panel.CurrentSelectedBackend);
+        Assert.NotNull(mounted.FindByAttribute("data-slot", "launcher-freehand-notice"));
+
+        panel.SelectBackend("provider:direct");
+        panel.SetModelQuery("custom-model");
+        session.PumpFrames(2);
+        mounted.ClickAttribute("data-model-id", "custom-model");
+        Assert.Equal("custom-model", panel.CurrentSelectedModelId);
+        panel.SelectBackend("provider:other");
+        Assert.Equal("model", panel.CurrentSelectedModelId);
+    }
+
+    [Fact]
+    public async Task Backend_revalidates_provider_and_model_and_requires_credentials_outside_loopback()
+    {
+        var token = TestContext.Current.CancellationToken;
+        using var session = AwTestApp.Fresh();
+        using var desktop = new DesktopAgentCatalog(new AgentCatalog(session.Paths), enabled: true);
+        using var store = new JsonProviderStore(session.Paths);
+        using var providers = new ModelProviderService(store, new MemorySecretStore());
+        var resolver = new FreeHandBackendResolver(desktop, providers);
+        var direct = CreateProvider();
+        var profile = new AgentProfile { DefaultBackend = "provider:other", Model = "other-model" };
+        var project = new Project { AgentBackends = { ["freehand"] = "provider:direct" } };
+        Assert.Equal("provider:direct", FreeHandBackendResolver.PreferredBackend(project, profile));
+        Assert.Equal("provider:other", FreeHandBackendResolver.PreferredBackend(null, profile));
+        Assert.Null(FreeHandBackendResolver.PreferredModel("provider:direct", profile));
+        Assert.Equal("other-model", FreeHandBackendResolver.PreferredModel("provider:other", profile));
+        store.Update(doc => doc.Providers.Add(direct));
+
+        var backend = resolver.Resolve("provider:direct", "model");
+        Assert.Equal("http://127.0.0.1:9999/v1", backend.Endpoint);
+        Assert.Equal(ProviderProtocol.OpenAIResponses, backend.Protocol);
+        Assert.Equal("model", Assert.Single(backend.Models).Id);
+        Assert.Null(await resolver.ReadSecretAsync(backend, token));
+        Assert.Throws<InvalidOperationException>(() => resolver.Resolve("provider:direct", "disabled"));
+        Assert.Throws<InvalidOperationException>(() => resolver.Resolve("account:default", "model"));
+        Assert.Throws<InvalidOperationException>(() => resolver.Resolve("tunnel:direct", "model"));
+        providers.SetEnabled("direct", false);
+        Assert.Throws<InvalidOperationException>(() => resolver.Resolve("provider:direct", "model"));
+
+        direct.Enabled = true;
+        direct.BaseUrl = "http://example.invalid/v1";
+        await providers.SaveAsync(direct, cancellationToken: token);
+        Assert.Throws<InvalidOperationException>(() => resolver.Resolve("provider:direct", "model"));
+        direct.BaseUrl = "https://example.invalid";
+        await providers.SaveAsync(direct, cancellationToken: token);
+        var remote = resolver.Resolve("provider:direct", "custom-model");
+        Assert.Equal("https://example.invalid/v1", remote.Endpoint);
+        Assert.Equal("custom-model", remote.ModelId);
+        var error = await Assert.ThrowsAsync<InvalidOperationException>(() => resolver.ReadSecretAsync(remote, token));
+        Assert.Equal(AppLangResources.Get(AppLangResourceKind.FreeHandMissingKey), error.Message);
+        await providers.RemoveAsync("direct", token);
+        Assert.Throws<InvalidOperationException>(() => resolver.Resolve("provider:direct", "model"));
+    }
+
+    private static ModelProviderRecord CreateProvider(
+        string id = "direct", ProviderProtocol protocol = ProviderProtocol.OpenAIResponses, bool enabled = true) => new()
+        {
+            Id = id,
+            Name = id,
+            Protocol = protocol,
+            Enabled = enabled,
+            BaseUrl = "http://127.0.0.1:9999/v1/responses",
+            Models = [new() { Id = "model" }, new() { Id = "disabled", Enabled = false }],
+        };
 
     private sealed class EmptyScanner : IAgentScanner
     {

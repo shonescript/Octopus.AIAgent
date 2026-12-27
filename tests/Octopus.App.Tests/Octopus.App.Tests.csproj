@@ -15,5 +15,6 @@
 
     <ItemGroup>
         <ProjectReference Include="../../src/Octopus.App/Octopus.App.csproj" />
+        <Compile Include="../Octopus.FreeHand.Tests/LocalSseFixture.cs" Link="FreeHand/LocalSseFixture.cs" />
     </ItemGroup>
 </Project>

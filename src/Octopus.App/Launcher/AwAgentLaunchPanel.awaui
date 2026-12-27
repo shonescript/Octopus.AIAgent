@@ -44,40 +44,43 @@
         </div>
     }
 
-    @if (IsFreeHand)
-    {
-        <div class="octo-col" style="gap: 4px;" data-slot="launcher-freehand-preview">
-            <text class="octo-settings-group-header" style="padding: 0;">@AppLangResources.Get(AppLangResourceKind.FreeHandBuiltIn)</text>
-            <text class="octo-settings-row-desc">@AppLangResources.Get(FreeHandNotice)</text>
+    <div class="octo-col" style="gap: 4px;" data-slot="launcher-backend-section">
+        <div class="octo-row-between" style="gap: 6px;">
+            <text class="octo-settings-group-header" style="padding: 0;">
+                @AppLangResources.Get(IsFreeHand ? AppLangResourceKind.ProvidersTitle : AppLangResourceKind.BackendSourceLabel)
+            </text>
+            @if (CanManageProviders)
+            {
+                <AwA.Arc.Button Variant="ButtonVariant.Ghost"
+                                Size="ControlSize.Small"
+                                data-action="manage-providers"
+                                OnClick="@(_ => OnOpenProviderSettings?.Invoke())">
+                    @AppLangResources.Get(AppLangResourceKind.ProvidersManageMenu)
+                </AwA.Arc.Button>
+            }
         </div>
-    }
-    else
-    {
-        <div class="octo-col" style="gap: 4px;" data-slot="launcher-backend-section">
-            <div class="octo-row-between" style="gap: 6px;">
-                <text class="octo-settings-group-header" style="padding: 0;">@AppLangResources.Get(AppLangResourceKind.BackendSourceLabel)</text>
-                @if (CanManageProviders)
-                {
-                    <AwA.Arc.Button Variant="ButtonVariant.Ghost"
-                                    Size="ControlSize.Small"
-                                    data-action="manage-providers"
-                                    OnClick="@(_ => OnOpenProviderSettings?.Invoke())">
-                        @AppLangResources.Get(AppLangResourceKind.ProvidersManageMenu)
-                    </AwA.Arc.Button>
-                }
-            </div>
+        @if (_backendOptions.Count > 0)
+        {
             <AwA.Arc.Select Value="@SelectedBackend"
                             ValueChanged="OnBackendChanged"
                             Options="@_backendOptions"
                             Size="ControlSize.Small" />
-            @if (IsTunnelSelected)
-            {
-                <div class="octopus-launcher-tunnel-banner" data-slot="launcher-tunnel-banner">
-                    <text>@AppLangResources.Get(AppLangResourceKind.BackendRemoteTunnelGroup)</text>
-                </div>
-            }
-        </div>
-    }
+        }
+        @if (IsFreeHand && FreeHandRestriction is { } reason)
+        {
+            <text class="octo-settings-row-desc" data-slot="launcher-freehand-notice">@AppLangResources.Get(reason)</text>
+        }
+        else if (IsFreeHand)
+        {
+            <text class="octo-settings-row-desc">@AppLangResources.Get(AppLangResourceKind.FreeHandSimulatedTools)</text>
+        }
+        @if (IsTunnelSelected)
+        {
+            <div class="octopus-launcher-tunnel-banner" data-slot="launcher-tunnel-banner">
+                <text>@AppLangResources.Get(AppLangResourceKind.BackendRemoteTunnelGroup)</text>
+            </div>
+        }
+    </div>
 
     <!-- Model Search + Provider Tag Filter Chips + Real Per-Agent / Per-Provider Model List -->
     @if (HasModel)
@@ -644,23 +647,27 @@
 
     private bool IsFreeHand => FreeHandDefinition.IsFreeHand(_selectedAgentId);
 
-    private AppLangResourceKind FreeHandNotice =>
+    private AppLangResourceKind? FreeHandRestriction =>
         EffectiveCatalog is not DesktopAgentCatalog { Enabled: true } ? AppLangResourceKind.FreeHandDisabled
         : IsSandboxActive ? AppLangResourceKind.FreeHandLocalOnly
-        : AppLangResourceKind.FreeHandPreview;
+        : SelectedBackend.Length == 0 && _backendOptions.Count > 0 ? AppLangResourceKind.FreeHandSelectModel
+        : ResolveActiveProvider() is not { } provider ? AppLangResourceKind.FreeHandProviderUnavailable
+        : !FreeHandBackendResolver.CanSelectModel(provider, SelectedModelId) ? AppLangResourceKind.FreeHandSelectModel
+        : null;
 
-    private bool CanLaunchFreeHand => FreeHandNotice == AppLangResourceKind.FreeHandPreview;
+    private bool CanLaunchFreeHand => FreeHandRestriction is null;
 
     private bool CanPin => OnPinPreset is not null && (!IsFreeHand || CanLaunchFreeHand);
 
-    private bool IsTunnelSelected => AgentBackendRefs.TryParseTunnel(SelectedBackend, out _);
+    private bool IsTunnelSelected => !IsFreeHand && AgentBackendRefs.TryParseTunnel(SelectedBackend, out _);
 
     public bool HasModel
     {
         get
         {
             EnsureSynced();
-            return !IsFreeHand && (_activeDefinition is null || _activeDefinition.Capabilities.Model is not null);
+            return IsFreeHand ? ResolveActiveProvider() is not null
+                : _activeDefinition is null || _activeDefinition.Capabilities.Model is not null;
         }
     }
 
@@ -1191,7 +1198,7 @@
     {
         if (SelectedBackend == FollowTakeover && _takeover is { } managed) return EffectiveProviderService?.Find(managed.ProviderId);
         if (AgentBackendRefs.TryParseProvider(SelectedBackend, out var providerId)
-            || AgentBackendRefs.TryParseTunnel(SelectedBackend, out providerId))
+            || !IsFreeHand && AgentBackendRefs.TryParseTunnel(SelectedBackend, out providerId))
         {
             return _compatibleProviders.FirstOrDefault(p => string.Equals(p.Id, providerId, StringComparison.OrdinalIgnoreCase));
         }
@@ -1207,7 +1214,18 @@
         if (IsFreeHand)
         {
             _takeover = null;
-            SelectedBackend = "";
+            var source = EffectiveProviderService?.ListProviders() ?? EffectiveProviderStore?.Current.Providers ?? [];
+            _compatibleProviders.AddRange(source.Where(FreeHandBackendResolver.Supports));
+            foreach (var provider in _compatibleProviders)
+            {
+                var label = string.IsNullOrWhiteSpace(provider.Name) ? provider.Id : provider.Name;
+                _backendOptions.Add(new SelectOption(AgentBackendRefs.Provider(provider.Id), label));
+            }
+
+            var requested = preserveSelection && SelectedBackend.Length > 0 ? SelectedBackend
+                : FreeHandBackendResolver.PreferredBackend(EffectiveProjects?.Current, EffectiveSettings?.Current.Agents.ProfileOf(_selectedAgentId));
+            // Retain an unavailable choice so a refresh never implicitly redirects the prompt.
+            SelectedBackend = requested ?? (_backendOptions.Count == 1 ? _backendOptions[0].Value : "");
             return;
         }
 
@@ -1347,13 +1365,6 @@
     private void RebuildModels(bool preserveSelection)
     {
         _models.Clear();
-        if (IsFreeHand)
-        {
-            _modelProviderTags.Clear();
-            SelectedModelId = "";
-            return;
-        }
-
         var language = AppLangResources.CurrentLanguage;
         var defaultLabel = AppLangResources.Get(AppLangResourceKind.AgentDefault);
         var activeProvider = ResolveActiveProvider();
@@ -1363,13 +1374,10 @@
         if (activeProvider is not null)
         {
             var providerModels = EngineRules.ProviderModels(activeProvider);
-            _models.Add(new AwLauncherModelOption(
-                Id: "",
-                Label: defaultLabel,
-                IconKey: null,
-                Badge: null,
-                Note: null,
-                IsDefault: true));
+            if (!IsFreeHand)
+            {
+                _models.Add(new AwLauncherModelOption("", defaultLabel, IsDefault: true));
+            }
 
             foreach (var model in providerModels)
             {
@@ -1385,6 +1393,20 @@
                     ProviderTag: inferredTag));
             }
 
+            if (IsFreeHand)
+            {
+                var preferred = preserveSelection ? SelectedModelId : FreeHandBackendResolver.PreferredModel(SelectedBackend, profile);
+                SelectedModelId = string.IsNullOrWhiteSpace(preferred) ? providerModels.FirstOrDefault()?.Id ?? "" : preferred;
+                if (FreeHandBackendResolver.CanSelectModel(activeProvider, SelectedModelId)
+                    && _models.All(m => m.Id != SelectedModelId))
+                {
+                    _models.Add(new AwLauncherModelOption(SelectedModelId, SelectedModelId, IsCustom: true));
+                }
+
+                RebuildProviderTags();
+                return;
+            }
+
             RebuildProviderTags();
 
             if (preserveSelection && _models.Any(m => string.Equals(m.Id, SelectedModelId, StringComparison.OrdinalIgnoreCase)))
@@ -1394,6 +1416,13 @@
 
             SelectedModelId = SelectedBackend == FollowTakeover ? _takeover?.ModelId ?? ""
                 : providerModels.Count > 0 ? providerModels[0].Id : "";
+            return;
+        }
+
+        if (IsFreeHand)
+        {
+            _modelProviderTags.Clear();
+            SelectedModelId = "";
             return;
         }
 
@@ -1944,7 +1973,8 @@
         }
 
         var allowCustom = _activeDefinition?.Capabilities.Model?.AllowCustom ?? false;
-        if (query.Length > 0 && allowCustom && !exactMatch)
+        if (query.Length > 0 && allowCustom && !exactMatch
+            && (!IsFreeHand || ResolveActiveProvider() is { } active && FreeHandBackendResolver.CanSelectModel(active, query)))
         {
             var customIcon = ModelIcons.KeyFor(query, null, null, _selectedAgentId);
             list.Add(new AwLauncherModelOption(
@@ -2099,9 +2129,7 @@
             Id = Guid.NewGuid().ToString("N")[..12],
             CustomLabel = string.Join(" · ", parts),
             AgentId = _selectedAgentId,
-            BackendRef = IsFreeHand
-                ? FreeHandDefinition.PreviewBackend
-                : SelectedBackend == FollowTakeover && _takeover is { } binding
+            BackendRef = SelectedBackend == FollowTakeover && _takeover is { } binding
                 ? AgentBackendRefs.Provider(binding.ProviderId)
                 : string.IsNullOrWhiteSpace(SelectedBackend)
                 ? AgentBackendRefs.Account(AgentAccountRecord.DefaultId)
@@ -2123,7 +2151,7 @@
         var effectiveSurface = SupportsAcp ? requestedSurface : AgentSurface.Terminal;
         // Preserve explicit "Official Default" selection as account:default so it does not silently
         // fall back to a default CoWork / managed provider at launch time.
-        var backendRef = IsFreeHand || SelectedBackend == FollowTakeover ? null : string.IsNullOrWhiteSpace(SelectedBackend)
+        var backendRef = SelectedBackend == FollowTakeover ? null : string.IsNullOrWhiteSpace(SelectedBackend)
             ? AgentBackendRefs.Account(AgentAccountRecord.DefaultId)
             : SelectedBackend;
         string? accountId = null;

@@ -2,7 +2,7 @@ using static Octopus.FreeHand.Tests.LocalSseFixture;
 
 namespace Octopus.FreeHand.Tests;
 
-public sealed class FreeHandLoopTests
+public sealed partial class FreeHandLoopTests
 {
     private readonly FreeHandLoop _loop = new();
     private readonly FreeHandTurn _turn = new("session", Guid.NewGuid(), "test-model", "你好", ["a b/中文.txt"]);

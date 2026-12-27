@@ -1538,7 +1538,7 @@ public sealed partial class AwWorkbenchRuntime : IDisposable
         {
             if (RefuseFreeHandLaunch(project, workspaceId, workingDirectory, launch)) return null;
             resolvedId = FreeHandDefinition.Id;
-            launch = PreviewLaunch(launch);
+            launch = FreeHandLaunch(project, launch);
         }
 
         if (!string.IsNullOrWhiteSpace(project.RemoteHost))
@@ -2029,6 +2029,12 @@ public sealed partial class AwWorkbenchRuntime : IDisposable
 
         try
         {
+            if (controller.FreeHand is not null)
+            {
+                RunOnUi(() => RefreshFreeHandPicker(controller, controller.State.Composer.EnginePicker.SelectedBackendRef));
+                return true;
+            }
+
             await controller.RefreshModelsAsync(cancellationToken).ConfigureAwait(false);
             if (controller.IsInitialPromptPendingOrDispatching)
             {
@@ -8168,7 +8174,7 @@ public sealed partial class AwWorkbenchRuntime : IDisposable
             state.Composer.RunningBackendLabel = accountBadge;
         }
 
-        if (!string.IsNullOrWhiteSpace(state.Composer.EnginePicker.SelectedBackendRef))
+        if (!freeHand && !string.IsNullOrWhiteSpace(state.Composer.EnginePicker.SelectedBackendRef))
         {
             state.Composer.RunningBackendRef = state.Composer.EnginePicker.SelectedBackendRef;
         }
@@ -8229,10 +8235,10 @@ public sealed partial class AwWorkbenchRuntime : IDisposable
             itemId: item.Id,
             activityService: ActivityService)
         {
-            FreeHand = freeHand ? new FreeHandBinding(project.Id, item.WorkspaceId, item.Id) : null,
+            FreeHand = freeHand ? new FreeHandBinding(project.Id, item.WorkspaceId, item.Id) { BackendRef = item.Launch?.BackendRef } : null,
             ConfiguredResumeSessionId = resumeSessionId,
-            ConfiguredBackendRef = freeHand ? null : item.Launch?.BackendRef,
-            ConfiguredInitialModelId = freeHand ? null : initialConfiguredModel,
+            ConfiguredBackendRef = item.Launch?.BackendRef,
+            ConfiguredInitialModelId = freeHand ? item.Launch?.Model : initialConfiguredModel,
             ConfiguredInitialEffortId = freeHand ? null : initialConfiguredEffort,
             ConfiguredInitialFastMode = freeHand ? null : initialConfiguredFast,
             ConfiguredInitialPermissionId = initialConfiguredPermission,
@@ -8255,6 +8261,21 @@ public sealed partial class AwWorkbenchRuntime : IDisposable
                 ? () => _botBridge?.BuildBotExtraMcpServers(botId, item.Id) ?? []
                 : null,
         };
+        void OnFreeHandProvidersChanged(object? sender, EventArgs args) => RunOnUi(() =>
+        {
+            if (!_disposed && _agentSessions.ContainsKey(item.Id)) RefreshFreeHandPicker(controller);
+        });
+
+        if (freeHand && FreeHandBackend is { } resolver)
+        {
+            resolver.Changed += OnFreeHandProvidersChanged;
+            if (!state.Composer.FreeHandModelReady && pendingInitialPrompt is not null)
+            {
+                state.Composer.InputText = pendingInitialPrompt;
+                controller.PendingInitialPrompt = null;
+            }
+        }
+
         if (!freeHand) SeedInitialSessionMcpServers(state, project, item, workingDir);
         controller.PrepareBackendBeforeConnectAsync = ct => PrepareAgentControllerBackendAsync(controller, project, item, ct);
         controller.ReleaseConflictingHostSessionAsync = ReleaseIdleHeadlessConversationAsync;
@@ -8483,7 +8504,7 @@ public sealed partial class AwWorkbenchRuntime : IDisposable
             };
 
             controller.BindToTabView(created);
-            if (freeHand) LimitFreeHandPreviewActions(created);
+            if (freeHand) ConfigureFreeHandActions(created, controller, item);
             created.OnSend = payload => _ = SendAgentPromptCoreAsync(controller, payload, CancellationToken.None);
             return created;
         }
@@ -8498,7 +8519,8 @@ public sealed partial class AwWorkbenchRuntime : IDisposable
         }
 
         var deferAutoConnect = _deferredAutoConnectItems.Remove(item.Id);
-        if (!deferAutoConnect && _agentTransportFactory is not null && definition?.SupportsAcp != false)
+        if (!deferAutoConnect && _agentTransportFactory is not null && definition?.SupportsAcp != false
+            && (!freeHand || state.Composer.FreeHandModelReady))
         {
             state.IsConnecting = true;
             state.StatusText = AppLangResources.Get(AppLangResourceKind.AgentGuiStatusConnecting);
@@ -8512,6 +8534,7 @@ public sealed partial class AwWorkbenchRuntime : IDisposable
             hasRunningChild: () => Task.FromResult(controller.IsBusy),
             onRelease: async () =>
             {
+                if (freeHand && FreeHandBackend is { } backend) backend.Changed -= OnFreeHandProvidersChanged;
                 controller.SessionStarted -= OnSessionStarted;
                 controller.SessionTitleUpdated -= OnSessionTitleUpdated;
                 controller.PermissionChanged -= OnPermissionChanged;
@@ -9640,7 +9663,8 @@ public sealed partial class AwWorkbenchRuntime : IDisposable
         if (FreeHandDefinition.IsFreeHand(controller.AgentId) || FreeHandDefinition.IsFreeHand(engineId))
         {
             controller.State.Composer.EnginePicker.SelectedEngineId = controller.AgentId;
-            if (!FreeHandDefinition.IsFreeHand(controller.AgentId)) OpenFreeHandAlongside(controller);
+            if (controller.FreeHand is not null) RefreshFreeHandPicker(controller, backendRef);
+            else OpenFreeHandAlongside(controller);
             return;
         }
 
@@ -9779,7 +9803,11 @@ public sealed partial class AwWorkbenchRuntime : IDisposable
             return;
         }
 
-        if (FreeHandDefinition.IsFreeHand(controller.AgentId)) return;
+        if (controller.FreeHand is not null)
+        {
+            RefreshFreeHandPicker(controller);
+            return;
+        }
         var def = _agentCatalog.Find(controller.AgentId);
         if (def is null)
         {
@@ -10104,7 +10132,7 @@ public sealed partial class AwWorkbenchRuntime : IDisposable
 
         if (FreeHandDefinition.IsFreeHand(state.AgentId))
         {
-            PopulateFreeHandEngine(state);
+            PopulateFreeHandEngine(state, item?.Launch?.BackendRef, item?.Launch?.Model);
             return;
         }
 
@@ -10800,6 +10828,12 @@ public sealed partial class AwWorkbenchRuntime : IDisposable
         var requestedId = agentId.Trim();
         if (FreeHandDefinition.IsFreeHand(requestedId) || FreeHandDefinition.IsFreeHand(controller.AgentId))
         {
+            if (controller.FreeHand is not null && FreeHandDefinition.IsFreeHand(requestedId))
+            {
+                await SwitchFreeHandModelAsync(controller, modelId, cancellationToken).ConfigureAwait(false);
+                return;
+            }
+
             if (throwOnConnectError) throw new InvalidOperationException(AppLangResources.Get(AppLangResourceKind.FreeHandUnsupported));
             if (controller.FreeHand is null) RunOnUi(() => OpenFreeHandAlongside(controller));
             return;

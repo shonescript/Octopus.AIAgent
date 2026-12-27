@@ -4743,7 +4743,11 @@ public sealed partial class AwComposerState : ObservableObject
 
     public ObservableCollection<AwChoiceItem> CustomAgentChoices { get; } = [];
 
-    internal bool IsFreeHandPreview => FreeHandDefinition.IsFreeHand(AgentId);
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(CanSend))]
+    private bool _freeHandModelReady;
+
+    internal bool IsFreeHand => FreeHandDefinition.IsFreeHand(AgentId);
 
     /// <summary>The permission levels the running agent offers; see <see cref="SetSupportedPermissions"/>.</summary>
     public IReadOnlyList<AwPermissionStop> PermissionStops { get; private set; } = AwPermissionStop.For(null);
@@ -4769,7 +4773,7 @@ public sealed partial class AwComposerState : ObservableObject
     public void SetSupportedPermissions(IReadOnlyCollection<string>? modes)
     {
         var stops = AwPermissionStop.For(modes);
-        if (IsFreeHandPreview && stops[0].Id == PermissionModes.Default)
+        if (IsFreeHand && stops[0].Id == PermissionModes.Default)
         {
             stops = [stops[0] with { Label = AppLangResources.Get(AppLangResourceKind.FreeHandAskEveryTime) }, .. stops.Skip(1)];
         }
@@ -5153,7 +5157,7 @@ public sealed partial class AwComposerState : ObservableObject
     }
 
     public bool CanSend =>
-        IsInputEnabled
+        IsInputEnabled && (!IsFreeHand || FreeHandModelReady)
         && (!string.IsNullOrWhiteSpace(InputText) || Attachments.Count > 0 || Quotes.Count > 0);
 
     public void SelectMode(string id)

@@ -5,7 +5,6 @@ namespace Octopus.App.AgentGui.FreeHand;
 internal static class FreeHandDefinition
 {
     internal const string Id = "freehand";
-    internal const string PreviewBackend = "freehand:preview";
 
     internal static bool IsFreeHand(string? agentId) =>
         string.Equals(agentId?.Trim(), Id, StringComparison.OrdinalIgnoreCase);
@@ -30,7 +29,7 @@ internal static class FreeHandDefinition
                 },
             },
         },
-        ProviderSupport = new() { Protocols = ["openaiChat"] },
+        ProviderSupport = new() { Protocols = [ProviderProtocolNames.OpenAIResponses] },
         Acp = new()
         {
             Transport = "in-process",

@@ -423,39 +423,27 @@
                                 </span>
                             </span>
                         </PopoverTrigger>
-                        <PopoverContent Class="@(State.IsFreeHandPreview ? "aw-composer-popover-content" : "aw-engine-popover-content")">
-                            @if (State.IsFreeHandPreview)
-                            {
-                                <div class="octo-col" style="width: 348px; padding: 14px; gap: 12px;" data-slot="composer-freehand-preview">
-                                    <text class="octo-settings-row-desc">@AppLangResources.Get(AppLangResourceKind.FreeHandPreview)</text>
-                                    <AwPermissionSegmentedPanel Stops="@State.PermissionStops"
-                                                                SelectedId="@State.SelectedPermissionId"
-                                                                SelectedIdChanged="HandlePermissionSelected" />
-                                </div>
-                            }
-                            else
-                            {
-                                <AwEnginePickerView State="@State.EnginePicker"
-                                                    ShowEffortSlider="@State.ShowEffortSelector"
-                                                    ShowFastToggle="@State.ShowFastToggle"
-                                                    ShowThinkingToggle="@State.ShowThinkingToggle"
-                                                    ShowPermissionSelector="@State.ShowPermissionSelector"
-                                                    PermissionStops="@State.PermissionStops"
-                                                    PreviewPermissionStops="State.PreviewPermissionStops"
-                                                    SelectedPermissionId="@State.SelectedPermissionId"
-                                                    CustomOptions="@State.CustomConfigOptions"
-                                                    OnEngineTabSelected="HandleEngineTabSelected"
-                                                    OnBackendSelected="HandleBackendSelected"
-                                                    OnModelSelected="HandleModelSelected"
-                                                    OnModelPinToggled="@OnModelPinToggled"
-                                                    OnCustomModelSelected="HandleCustomModelSelected"
-                                                    OnEffortChanged="HandleEffortSelected"
-                                                    OnFastModeChanged="HandleFastChanged"
-                                                    OnThinkingChanged="HandleThinkingChanged"
-                                                    OnPermissionSelected="HandlePermissionSelected"
-                                                    OnRefreshModels="@OnRefreshModels"
-                                                    OnAddProviderRequested="@OnOpenSettings" />
-                            }
+                        <PopoverContent Class="@("aw-engine-popover-content")">
+                            <AwEnginePickerView State="@State.EnginePicker"
+                                                ShowEffortSlider="@State.ShowEffortSelector"
+                                                ShowFastToggle="@State.ShowFastToggle"
+                                                ShowThinkingToggle="@State.ShowThinkingToggle"
+                                                ShowPermissionSelector="@State.ShowPermissionSelector"
+                                                PermissionStops="@State.PermissionStops"
+                                                PreviewPermissionStops="State.PreviewPermissionStops"
+                                                SelectedPermissionId="@State.SelectedPermissionId"
+                                                CustomOptions="@State.CustomConfigOptions"
+                                                OnEngineTabSelected="HandleEngineTabSelected"
+                                                OnBackendSelected="HandleBackendSelected"
+                                                OnModelSelected="HandleModelSelected"
+                                                OnModelPinToggled="@OnModelPinToggled"
+                                                OnCustomModelSelected="HandleCustomModelSelected"
+                                                OnEffortChanged="HandleEffortSelected"
+                                                OnFastModeChanged="HandleFastChanged"
+                                                OnThinkingChanged="HandleThinkingChanged"
+                                                OnPermissionSelected="HandlePermissionSelected"
+                                                OnRefreshModels="@OnRefreshModels"
+                                                OnAddProviderRequested="@OnOpenSettings" />
                         </PopoverContent>
                     </Popover>
 
@@ -4049,6 +4037,15 @@
         var willSwitchAgentOrBackend = (switchedEngine || switchedBackend)
             && !string.IsNullOrWhiteSpace(targetEngineId)
             && OnSwitchAgent is not null;
+        if (State.IsFreeHand)
+        {
+            _committedPickerSelection = true;
+            IsEnginePickerOpen = false;
+            OnSwitchAgent?.Invoke(State.AgentId, model.Id);
+            Invalidate();
+            return;
+        }
+
         State.SetSelectedModel(
             model.Id,
             model.Label,
@@ -4070,6 +4067,12 @@
 
     private void HandleCustomModelSelected(string customId)
     {
+        if (State.IsFreeHand)
+        {
+            HandleModelSelected(new AwEngineModelItem(customId, State.AgentId, customId));
+            return;
+        }
+
         var targetEngineId = State.EnginePicker.SelectedEngineId;
         var switchedEngine = !string.IsNullOrWhiteSpace(targetEngineId)
             && !string.Equals(targetEngineId, State.AgentId, StringComparison.OrdinalIgnoreCase);

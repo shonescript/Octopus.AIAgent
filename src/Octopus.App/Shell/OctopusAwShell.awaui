@@ -7143,12 +7143,15 @@
 
             if (FreeHandDefinition.IsFreeHand(preset.AgentId))
             {
-                if (Runtime?.CanUseFreeHand(_launcherTargetWorkspaceId) == true)
+                if (Runtime?.CanUseFreeHand(_launcherTargetWorkspaceId) == true
+                    && Octopus.Core.Agents.AgentBackendRefs.TryParseProvider(preset.BackendRef, out var providerId)
+                    && ResolveProviderService()?.Find(providerId) is { } provider
+                    && FreeHandBackendResolver.Supports(provider) && FreeHandBackendResolver.CanSelectModel(provider, preset.ModelId))
                 {
                     var name = ResolveAgentName(FreeHandDefinition.Id);
                     list.Add(new AwLauncherPinnedPresetItem(
                         preset.Id, FreeHandDefinition.Id, name, preset.CustomLabel ?? name,
-                        AppLangResources.Get(AppLangResourceKind.FreeHandBuiltIn)));
+                        preset.ModelId, preset.BackendRef, preset.ModelId));
                 }
 
                 continue;
@@ -7243,12 +7246,6 @@
 
     private void HandleLaunchPinnedPreset(AwLauncherPinnedPresetItem preset)
     {
-        if (FreeHandDefinition.IsFreeHand(preset.AgentId))
-        {
-            HandlePickLaunchAgent(FreeHandDefinition.Id);
-            return;
-        }
-
         string? accountId = null;
         if (!string.IsNullOrWhiteSpace(preset.BackendRef)
             && Octopus.Core.Agents.AgentBackendRefs.TryParseAccount(preset.BackendRef, out var parsedAccountId))
@@ -7260,7 +7257,8 @@
         var agentSettings = Runtime?.Settings.Current.Agents;
         var profile = agentSettings?.ProfileOf(preset.AgentId);
         var preferredSurface = profile?.Surface ?? agentSettings?.DefaultSurface ?? Octopus.Core.Agents.AgentSurface.Gui;
-        var surface = def?.SupportsAcp == false
+        var surface = FreeHandDefinition.IsFreeHand(preset.AgentId) ? Octopus.Core.Agents.AgentSurface.Gui
+            : def?.SupportsAcp == false
             ? Octopus.Core.Agents.AgentSurface.Terminal
             : preferredSurface;
 
@@ -7656,7 +7654,7 @@
 
         var pane = Runtime.OpenAgentTab(spec.AgentId, workspaceId: workspaceId, targetGroup: targetGroup, launch: launchOptions);
 
-        if (pane?.Content is Octopus.App.AgentGui.AwAgentGuiTabView agentView)
+        if (!FreeHandDefinition.IsFreeHand(spec.AgentId) && pane?.Content is Octopus.App.AgentGui.AwAgentGuiTabView agentView)
         {
             var composer = agentView.State.Composer;
             if (!string.IsNullOrWhiteSpace(spec.BackendRef))

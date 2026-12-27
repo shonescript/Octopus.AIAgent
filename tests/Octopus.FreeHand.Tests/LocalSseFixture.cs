@@ -9,13 +9,16 @@ namespace Octopus.FreeHand.Tests;
 internal sealed class LocalSseFixture : IAsyncDisposable
 {
     private readonly TcpListener _listener = new(IPAddress.Loopback, 0);
-    private readonly CancellationTokenSource _stop = CancellationTokenSource.CreateLinkedTokenSource(TestContext.Current.CancellationToken);
+    private readonly CancellationTokenSource _stop = CancellationTokenSource.CreateLinkedTokenSource(Xunit.TestContext.Current.CancellationToken);
     private readonly Task _server;
 
     internal List<JsonElement> Requests { get; } = [];
     internal string Endpoint { get; }
+    internal string RequestPath { get; init; } = "/v1/chat/completions";
+    internal Action<string>? OnHeader { get; init; }
     internal bool DisconnectBeforeResponse { get; init; }
     internal bool WithholdEndOfStream { get; init; }
+    internal Func<CancellationToken, Task>? AfterFirstReplyAsync { get; init; }
 
     internal LocalSseFixture(params string[] replies)
     {
@@ -32,16 +35,17 @@ internal sealed class LocalSseFixture : IAsyncDisposable
             using var stream = client.GetStream();
             // Latin1 keeps one code unit per byte for HTTP Content-Length framing.
             using var reader = new StreamReader(stream, Encoding.Latin1, false, leaveOpen: true);
-            Assert.Equal("POST /v1/chat/completions HTTP/1.1", await reader.ReadLineAsync(cancellationToken));
+            Xunit.Assert.Equal($"POST {RequestPath} HTTP/1.1", await reader.ReadLineAsync(cancellationToken));
             var length = 0;
             while (await reader.ReadLineAsync(cancellationToken) is { Length: > 0 } line)
             {
+                OnHeader?.Invoke(line);
                 if (line.StartsWith("Content-Length:", StringComparison.OrdinalIgnoreCase)) length = int.Parse(line.AsSpan(15));
             }
 
-            Assert.InRange(length, 1, 1_000_000);
+            Xunit.Assert.InRange(length, 1, 1_000_000);
             var body = new char[length];
-            Assert.Equal(length, await reader.ReadBlockAsync(body, cancellationToken));
+            Xunit.Assert.Equal(length, await reader.ReadBlockAsync(body, cancellationToken));
             Requests.Add(JsonElement.Parse(Encoding.Latin1.GetBytes(body)));
             if (DisconnectBeforeResponse) continue;
             if (Requests.Count > replies.Length)
@@ -54,6 +58,7 @@ internal sealed class LocalSseFixture : IAsyncDisposable
             await stream.WriteAsync(
                 "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\n"u8.ToArray(), cancellationToken);
             await stream.WriteAsync(Encoding.UTF8.GetBytes(replies[Requests.Count - 1]), cancellationToken);
+            if (Requests.Count == 1 && AfterFirstReplyAsync is { } wait) await wait(cancellationToken);
             if (WithholdEndOfStream) await Task.Delay(Timeout.Infinite, cancellationToken);
         }
     }
@@ -79,6 +84,64 @@ internal sealed class LocalSseFixture : IAsyncDisposable
         var tool = $$$"""{"index":{{{index}}},"id":"{{{id}}}","type":"function","function":{"name":"{{{name}}}","arguments":"{{{first}}}"}}""";
         return Delta($$"""{"tool_calls":[{{tool}}]}""") +
             Delta($$$"""{"tool_calls":[{"index":{{{index}}},"function":{"arguments":"{{{second}}}"}}]}""");
+    }
+
+    internal static string ResponseText(params string[] deltas)
+    {
+        var events = new StringBuilder(ResponseStart);
+        const string message = "\"type\":\"message\",\"id\":\"msg_1\",\"role\":\"assistant\"";
+        events.Append(ResponseEvent("response.output_item.added",
+            $"\"output_index\":0,\"item\":{{{message},\"status\":\"in_progress\",\"content\":[]}}"));
+        foreach (var delta in deltas)
+        {
+            events.Append(ResponseEvent("response.output_text.delta",
+                $"\"item_id\":\"msg_1\",\"output_index\":0,\"content_index\":0,\"delta\":\"{JsonEncodedText.Encode(delta)}\""));
+        }
+
+        var text = JsonEncodedText.Encode(string.Concat(deltas));
+        var content = $$"""{"type":"output_text","text":"{{text}}","annotations":[]}""";
+        var item = $$"""{ {{message}},"status":"completed","content":[{{content}}]}""";
+        return events.Append(ResponseItemDone(0, item)).Append(ResponseCompleted(item)).ToString();
+    }
+
+    internal static string ResponseCall(string id, string command)
+    {
+        var arguments = $$"""{"command":"{{JsonEncodedText.Encode(command)}}"}""";
+        return ResponseStart + ResponseFunction(0, id, arguments, out var item) + ResponseCompleted(item);
+    }
+
+    internal static string ResponseFunction(int index, string id, string arguments, out string item, string name = "bash")
+    {
+        var function = $"\"id\":\"fc_{index}\",\"type\":\"function_call\",\"call_id\":\"{id}\",\"name\":\"{name}\"";
+        var initial = $$"""{ {{function}},"arguments":"","status":"in_progress"}""";
+        var encoded = JsonEncodedText.Encode(arguments);
+        item = $$"""{ {{function}},"arguments":"{{encoded}}","status":"completed"}""";
+        var prefix = $"\"output_index\":{index},\"item_id\":\"fc_{index}\",";
+        return ResponseEvent("response.output_item.added", $"\"output_index\":{index},\"item\":{initial}") +
+            ResponseEvent("response.function_call_arguments.delta", prefix + $"\"delta\":\"{encoded}\"") +
+            ResponseEvent("response.function_call_arguments.done", prefix + $"\"arguments\":\"{encoded}\"") +
+            ResponseItemDone(index, item);
+    }
+
+    internal static string ResponseEvent(string type, string fields) =>
+        $"event: {type}\ndata: {{\"type\":\"{type}\",{fields}}}\n\n";
+
+    private const string ResponseHeader = "\"response\":{" + """
+        "id":"resp_local","model":"test-model","object":"response","created_at":1770000000,
+        """;
+
+    internal static string ResponseStart => ResponseEvent("response.created", ResponseHeader + "\"status\":\"in_progress\",\"output\":[]}");
+
+    private static string ResponseItemDone(int index, string item) =>
+        ResponseEvent("response.output_item.done", $"\"output_index\":{index},\"item\":{item}");
+
+    internal static string ResponseCompleted(params string[] output)
+    {
+        const string usage = """
+            {"input_tokens":12,"output_tokens":7,"total_tokens":19,"input_tokens_details":{"cached_tokens":4}}
+            """;
+        return ResponseEvent("response.completed",
+            ResponseHeader + $"\"status\":\"completed\",\"output\":[{string.Join(',', output)}],\"usage\":{usage}}}");
     }
 
     public async ValueTask DisposeAsync()

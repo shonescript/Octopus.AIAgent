@@ -188,9 +188,9 @@ internal static class AwAppRegistration
         // Wave 4 live runtime bridges (100% NativeAOT-safe explicit factories, zero reflection).
         services.TryAddSingleton(static sp => new DesktopAgentCatalog(sp.GetRequiredService<IAgentCatalog>()));
         services.TryAddSingleton(static sp => new FreeHandBackendResolver(
-            sp.GetRequiredService<DesktopAgentCatalog>(), sp.GetService<ITeamConfigService>()));
+            sp.GetRequiredService<DesktopAgentCatalog>(), sp.GetRequiredService<IModelProviderService>(), sp.GetService<ITeamConfigService>()));
         services.TryAddSingleton(static sp => new FreeHandSessionFactory(
-            sp.GetRequiredService<IProjectService>(), sp.GetRequiredService<FreeHandBackendResolver>()));
+            sp.GetRequiredService<IProjectService>(), sp.GetRequiredService<FreeHandBackendResolver>(), sp.GetRequiredService<IAppPaths>()));
         services.TryAddSingleton(static sp => new AwAcpAgentTransportFactory(
             sp.GetRequiredService<IAgentCatalog>(),
             sp.GetRequiredService<IAgentScanner>(),

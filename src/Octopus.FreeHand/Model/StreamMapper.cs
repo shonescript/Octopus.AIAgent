@@ -40,7 +40,7 @@ internal sealed class StreamMapper(FreeHandTurn turn)
                             await host.WriteTextAsync(messageId, delta.Text, cancellationToken).ConfigureAwait(false);
                             break;
                         case UsageContent { Details: var details }:
-                            // Chat Completions reports a snapshot for the request, not a delta per chunk.
+                            // OpenAI reports a snapshot for the request, not a delta per chunk.
                             usage = new(details.InputTokenCount ?? 0, details.OutputTokenCount ?? 0, details.CachedInputTokenCount ?? 0);
                             break;
                         case FunctionCallContent call:
@@ -69,8 +69,10 @@ internal sealed class StreamMapper(FreeHandTurn turn)
 
         cancellationToken.ThrowIfCancellationRequested();
         var output = text.ToString();
-        if (finish != (calls.Count == 0 ? ChatFinishReason.Stop : ChatFinishReason.ToolCalls) ||
-            (calls.Count == 0 && string.IsNullOrWhiteSpace(output)))
+        var expected = calls.Count == 0 ? ChatFinishReason.Stop : ChatFinishReason.ToolCalls;
+        // A successful response.completed can map to Stop even when its output includes functions.
+        var completed = finish == expected || (turn.Protocol == FreeHandProtocol.Responses && finish == ChatFinishReason.Stop);
+        if (!completed || (calls.Count == 0 && string.IsNullOrWhiteSpace(output)))
         {
             throw new InvalidDataException("Incomplete or empty model response.");
         }

@@ -1,8 +1,10 @@
 using AwAUI.UI;
 using Octopus.Agents;
+using Octopus.Agents.Engine;
 using Octopus.App.AgentGui;
 using Octopus.App.AgentGui.FreeHand;
 using Octopus.App.AgentGui.Live;
+using Octopus.App.Common.Icons;
 using Octopus.App.Localization;
 using Octopus.App.Workspace;
 using Octopus.Core.Agents;
@@ -33,14 +35,21 @@ public sealed partial class AwWorkbenchRuntime
     private void ExplainFreeHandRestriction(AppLangResourceKind reason) =>
         _ = Dialogs.ConfirmAsync("FreeHand", AppLangResources.Get(reason), AppLangResources.Get(AppLangResourceKind.RemoteOk));
 
-    private static AgentLaunchOptions PreviewLaunch(AgentLaunchOptions? launch) => new()
+    private AgentLaunchOptions FreeHandLaunch(Project project, AgentLaunchOptions? launch)
     {
-        Surface = AgentSurface.Gui,
-        Prompt = launch?.Prompt,
-        DraftText = launch?.DraftText,
-        Permission = launch?.Permission == PermissionModes.Full ? PermissionModes.Full : PermissionModes.Default,
-        McpServers = [],
-    };
+        var profile = _settings.Current.Agents.ProfileOf(FreeHandDefinition.Id);
+        var backend = launch?.BackendRef ?? FreeHandBackendResolver.PreferredBackend(project, profile);
+        return new()
+        {
+            Surface = AgentSurface.Gui,
+            BackendRef = backend,
+            Model = launch?.Model ?? FreeHandBackendResolver.PreferredModel(backend, profile),
+            Prompt = launch?.Prompt,
+            DraftText = launch?.DraftText,
+            Permission = launch?.Permission == PermissionModes.Full ? PermissionModes.Full : PermissionModes.Default,
+            McpServers = [],
+        };
+    }
 
     private IAwTabContent CreateFreeHandTabContent(Project project, ProjectItem item)
     {
@@ -52,20 +61,115 @@ public sealed partial class AwWorkbenchRuntime
         return new AwTabContentHandle(item.Id, item.Kind, CreateNotice(), viewFactory: CreateNotice);
     }
 
-    private static void PopulateFreeHandEngine(AwAgentGuiTabState state)
+    private void RefreshFreeHandPicker(AwAcpSessionController controller, string? preview = null) =>
+        PopulateFreeHandEngine(controller.State, controller.FreeHand?.BackendRef,
+            controller.ConfiguredInitialModelId ?? controller.ActiveModelId, preview);
+
+    private void PopulateFreeHandEngine(AwAgentGuiTabState state, string? backendRef, string? modelId, string? preview = null)
     {
         var composer = state.Composer;
         var picker = composer.EnginePicker;
+        var providers = FreeHandBackend?.ListProviders() ?? [];
+        var current = providers.FirstOrDefault(p => AgentBackendRefs.Provider(p.Id) == backendRef);
+        var selected = providers.FirstOrDefault(p => AgentBackendRefs.Provider(p.Id) == preview) ?? current;
+        if (selected is null && providers.Count == 1) selected = providers[0];
+        var label = current?.Name ?? string.Empty;
+        var model = modelId ?? string.Empty;
+        var ready = current is not null && FreeHandBackendResolver.CanSelectModel(current, model);
         picker.Engines.Clear();
+        picker.Backends.Clear();
+        picker.Models.Clear();
         picker.Engines.Add(new AwEngineTabItem(state.AgentId, state.AgentName, state.AgentId, IsRunning: true));
         picker.SelectedEngineId = state.AgentId;
-        composer.SetSelectedModel(string.Empty, state.AgentName, state.AgentId, suppressTransportSync: true);
-        composer.ShowModelSelector = false;
+        foreach (var provider in providers)
+        {
+            picker.Backends.Add(new AwEngineBackendOption(AgentBackendRefs.Provider(provider.Id), provider.Name));
+        }
+
+        picker.SelectedBackendRef = selected is null ? string.Empty : AgentBackendRefs.Provider(selected.Id);
+        if (selected is not null)
+        {
+            foreach (var choice in EngineRules.ProviderModels(selected))
+            {
+                picker.Models.Add(new AwEngineModelItem(choice.Id, state.AgentId, choice.Label, choice.Note, selected.Name,
+                    ModelIcons.KeyFor(choice.Id), _settings.Current.Agents.IsModelPinned(state.AgentId, choice.Id),
+                    IsSelected: current == selected && choice.Id == model));
+            }
+        }
+
+        composer.RunningBackendRef = backendRef ?? string.Empty;
+        composer.RunningBackendLabel = label;
+        composer.AccountBadgeLabel = label;
+        composer.FreeHandModelReady = ready;
+        composer.SetSelectedModel(model, ready ? current?.Models.Find(m => m.Id == model)?.EffectiveLabel ?? model
+            : AppLangResources.Get(AppLangResourceKind.FreeHandSelectModel), ModelIcons.KeyFor(model) ?? state.AgentId, suppressTransportSync: true);
+        picker.SelectedModelId = current == selected ? model : string.Empty;
+        composer.ShowModelSelector = true;
         composer.ShowEffortSelector = false;
         composer.ShowFastToggle = false;
         composer.ShowThinkingToggle = false;
         composer.ShowPermissionSelector = true;
-        composer.AccountBadgeLabel = AppLangResources.Get(AppLangResourceKind.FreeHandBuiltIn);
+        picker.ShowProviderLock = !ready || (current is not null && selected != current);
+        picker.ProviderLockText = AppLangResources.Get(ready ? AppLangResourceKind.FreeHandNewProviderSession
+            : providers.Count == 0 || current is null && !string.IsNullOrEmpty(backendRef) ? AppLangResourceKind.FreeHandProviderUnavailable
+            : AppLangResourceKind.FreeHandSelectModel);
+    }
+
+    private async Task SwitchFreeHandModelAsync(AwAcpSessionController controller, string? modelId, CancellationToken cancellationToken)
+    {
+        if (controller.FreeHand is not { } binding || FreeHandBackend is not { } resolver
+            || _projects.FindItem(controller.ItemId) is not { } item)
+        {
+            return;
+        }
+
+        var state = controller.State;
+        try
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            resolver.ValidateBinding(_projects, binding, controller.AgentId, state.WorkingDirectory);
+            if (controller.IsBusy || state.IsConnecting)
+            {
+                throw new InvalidOperationException(AppLangResources.Get(AppLangResourceKind.AgentGuiToolRunning));
+            }
+
+            var target = resolver.Resolve(state.Composer.EnginePicker.SelectedBackendRef, modelId);
+            if (target.BackendRef != binding.BackendRef && (controller.IsConnected || state.Messages.Count > 0))
+            {
+                // Provider changes start an independent conversation, never forwarding the previous transcript or draft.
+                RunOnUi(() =>
+                {
+                    if (_projects.Current?.Id == binding.ProjectId)
+                    {
+                        OpenAgentTab(FreeHandDefinition.Id, workspaceId: item.WorkspaceId,
+                            launch: new() { BackendRef = target.BackendRef, Model = target.ModelId });
+                    }
+                    RefreshFreeHandPicker(controller);
+                });
+                return;
+            }
+
+            await controller.SelectModelAsync(target.ModelId, cancellationToken).ConfigureAwait(false);
+            controller.FreeHand = binding with { BackendRef = target.BackendRef };
+            controller.ConfiguredBackendRef = target.BackendRef;
+            RunOnUi(() =>
+            {
+                item.Launch ??= new() { Surface = AgentSurface.Gui };
+                item.Launch.Model = target.ModelId;
+                _projects.SetItemBackendRef(item.Id, target.BackendRef);
+                state.ErrorBanner = null;
+                PopulateFreeHandEngine(state, target.BackendRef, target.ModelId);
+                if (_projects.FindProjectOf(item.Id) is { } project) SyncSingleProjectSessions(project);
+            });
+        }
+        catch (InvalidOperationException error)
+        {
+            RunOnUi(() =>
+            {
+                RefreshFreeHandPicker(controller);
+                state.ErrorBanner = error.Message;
+            });
+        }
     }
 
     private bool CanOpenFreeHandAlongside(ProjectItem item) =>
@@ -88,7 +192,7 @@ public sealed partial class AwWorkbenchRuntime
         return true;
     }
 
-    private static void LimitFreeHandPreviewActions(AwAgentGuiTabView view)
+    private void ConfigureFreeHandActions(AwAgentGuiTabView view, AwAcpSessionController controller, ProjectItem item)
     {
         view.OnOpenHistory = null;
         view.OnRefreshHistorySessions = null;
@@ -108,9 +212,13 @@ public sealed partial class AwWorkbenchRuntime
         view.OnEditTurnSubmitted = null;
         view.OnSideQuest = null;
         view.OnEnhancePrompt = null;
-        view.OnRefreshModels = null;
+        view.OnOpenSettings = () => OpenSettings("providers");
+        view.OnNewSession = () => OpenAgentTab(FreeHandDefinition.Id, workspaceId: item.WorkspaceId, launch: new()
+        {
+            BackendRef = controller.FreeHand?.BackendRef,
+            Model = controller.ActiveModelId,
+        });
         view.OnReconnect = null;
-        view.OnSwitchAgent = null;
         view.OnContinueInTerminal = null;
         view.OnEditCustomAgent = null;
         view.OnCreateCustomAgent = null;
@@ -128,6 +236,8 @@ public sealed partial class AwWorkbenchRuntime
         controller.BackendExtraArgs = null;
         controller.ForceUnsetEnvironment = null;
         controller.FollowsTakeover = false;
-        controller.ConfiguredBackendRef = null;
+        var backend = resolver.Resolve(controller.FreeHand?.BackendRef, controller.ConfiguredInitialModelId ?? controller.ActiveModelId);
+        controller.ConfiguredBackendRef = backend.BackendRef;
+        controller.ConfiguredInitialModelId = backend.ModelId;
     }
 }

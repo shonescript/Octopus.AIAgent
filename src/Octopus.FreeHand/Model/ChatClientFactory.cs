@@ -7,7 +7,16 @@ namespace Octopus.FreeHand.Model;
 
 internal static class ChatClientFactory
 {
-    internal static IChatClient Create(string endpoint, string? apiKey, string model)
+    // Keep provider headers and the transcript on the explicitly selected endpoint.
+    private static readonly HttpClientPipelineTransport Transport = new(new HttpClient(new SocketsHttpHandler
+    {
+        AllowAutoRedirect = false,
+        UseCookies = false,
+        PooledConnectionLifetime = TimeSpan.FromMinutes(5),
+    }));
+
+    internal static IChatClient Create(
+        string endpoint, string? apiKey, string model, FreeHandProtocol protocol, IReadOnlyDictionary<string, string>? headers = null)
     {
         if (!Uri.TryCreate(endpoint, UriKind.Absolute, out var uri) ||
             !(uri.Scheme == Uri.UriSchemeHttps || uri.Scheme == Uri.UriSchemeHttp && uri.IsLoopback) ||
@@ -26,11 +35,27 @@ internal static class ChatClientFactory
         var options = new OpenAIClientOptions
         {
             Endpoint = uri,
+            Transport = Transport,
             NetworkTimeout = TimeSpan.FromMinutes(2),
             RetryPolicy = new ClientRetryPolicy(0),
         };
-        options.AddPolicy(new ChatStreamPolicy(), PipelinePosition.PerCall);
+        options.AddPolicy(new ChatStreamPolicy(protocol, headers), PipelinePosition.PerCall);
         var client = new OpenAIClient(new ApiKeyCredential(apiKey), options);
-        return client.GetChatClient(model).AsIChatClient();
+        return protocol switch
+        {
+            FreeHandProtocol.ChatCompletions => client.GetChatClient(model).AsIChatClient(),
+            FreeHandProtocol.Responses => CreateResponsesClient(client, model),
+            _ => throw new ArgumentOutOfRangeException(nameof(protocol)),
+        };
     }
+
+    // Context is reconstructed from the local transcript for each request, including tool follow-ups.
+#pragma warning disable OPENAI001 // The pinned SDK still marks the Responses API experimental.
+    private static IChatClient CreateResponsesClient(OpenAIClient client, string model) =>
+        client.GetResponsesClient().AsIChatClient(model).AsBuilder().ConfigureOptions(options =>
+        {
+            options.ConversationId = null;
+            options.RawRepresentationFactory = static _ => new OpenAI.Responses.CreateResponseOptions { StoredOutputEnabled = false };
+        }).Build();
+#pragma warning restore OPENAI001
 }

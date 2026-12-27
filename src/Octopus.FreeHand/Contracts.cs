@@ -1,7 +1,21 @@
 namespace Octopus.FreeHand;
 
+public enum FreeHandProtocol
+{
+    ChatCompletions,
+    Responses,
+}
+
 public sealed record FreeHandTurn(
-    string SessionId, Guid TurnId, string Model, string WirePrompt, IReadOnlyList<string> SelectedPaths, bool BashAvailable = true);
+    string SessionId, Guid TurnId, string Model, string WirePrompt, IReadOnlyList<string> SelectedPaths, bool BashAvailable = true)
+{
+    public FreeHandProtocol Protocol { get; init; }
+    public IReadOnlyDictionary<string, string>? Headers { get; init; }
+    public string? WorkingDirectory { get; init; }
+    public string? ContextDirectory { get; init; }
+    public Action? OnAccepted { get; init; }
+    public bool SimulateBash { get; init; } = true;
+}
 
 public sealed record BashRequest(
     Guid TurnId, string CallId, string Command, string Description, int TimeoutSeconds, bool Background);
