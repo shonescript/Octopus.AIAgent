@@ -36,12 +36,19 @@ public sealed class InProcessLoop(int maxRounds, Func<AgentTool, Func<JsonElemen
         var tools = new Dictionary<string, ValidatedTool>(StringComparer.Ordinal);
         var declarations = new List<AITool>();
         if (turn.BashAvailable) declarations.Add(Bash);
+        if (turn.OfficeAvailable)
+        {
+            var office = OfficeTool.Declaration;
+            tools.Add(office.Name, new(office, OfficeTool.Accepts));
+            declarations.Add(AIFunctionFactory.CreateDeclaration(office.Name, office.Description, DeclarationSchema(office.Schema)));
+        }
         if (prepareTool is not null)
         {
             foreach (var tool in turn.Tools)
             {
                 cancellationToken.ThrowIfCancellationRequested();
-                if (!AgentTool.ValidName(tool.Name) || string.IsNullOrWhiteSpace(tool.Source) || tools.ContainsKey(tool.Name))
+                if (!AgentTool.ValidName(tool.Name) || tool.Name == OfficeTool.Name
+                    || string.IsNullOrWhiteSpace(tool.Source) || tools.ContainsKey(tool.Name))
                 {
                     throw new InvalidDataException("Invalid, duplicate or reserved tool identity.");
                 }
@@ -165,6 +172,12 @@ public sealed class InProcessLoop(int maxRounds, Func<AgentTool, Func<JsonElemen
             }
         }
 
+        if (turn.OfficeAvailable)
+        {
+            instructions += "\nUse the office tool for Office documents in the working directory. "
+                + "Pass a complete office command, for example {\"command\":\"office view report.docx text\"}. "
+                + "Each operation is authorized separately. Do not retry a denied operation.";
+        }
         return instructions;
     }
 }

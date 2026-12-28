@@ -1,4 +1,6 @@
+using System.Text.Json;
 using Octopus.FreeHand.Context;
+using Octopus.InProcessAgents;
 using static Octopus.FreeHand.Tests.LocalSseFixture;
 
 namespace Octopus.FreeHand.Tests;
@@ -21,6 +23,86 @@ public sealed class FreeHandTranscriptTests : IDisposable
         WorkingDirectory = DirectoryPath,
         RequireExistingContext = true,
     };
+
+    [Theory]
+    [InlineData(FreeHandProtocol.ChatCompletions)]
+    [InlineData(FreeHandProtocol.Responses)]
+    public async Task OfficeUsesTheHostWithoutBashAndItsHistorySurvivesRestoreWhenDisabled(FreeHandProtocol protocol)
+    {
+        var token = TestContext.Current.CancellationToken;
+        await FreeHandContext.EnsureAsync(DirectoryPath, "session", create: true, token);
+        var turn = Turn with
+        {
+            Protocol = protocol,
+            OfficeAvailable = true,
+            BashAvailable = false,
+            Tools = [new("load_skill", "Extra tool", JsonElement.Parse("""{"type":"object"}"""), "test")],
+            SanitizeToolText = static text => text.Replace("sensitive", "[clean]", StringComparison.Ordinal),
+        };
+        const string args = """{"command":"office view report.docx text"}""";
+        var responses = protocol == FreeHandProtocol.Responses;
+        var call = responses
+            ? ResponseStart + ResponseFunction(0, "inspect", args, out var item, "office") + ResponseCompleted(item)
+            : Call(id: "inspect", name: "office", arguments: args) + Finish("tool_calls");
+        var answer = responses ? ResponseText("done") : Text("done") + Finish("stop");
+        await using var server = new LocalSseFixture(call, answer, answer)
+        {
+            RequestPath = responses ? "/v1/responses" : "/v1/chat/completions",
+        };
+        var host = new EditingHost((_, _) => Task.CompletedTask);
+        await new FreeHandLoop().RunAsync(server.Endpoint, null, turn, host, token);
+
+        var tool = Assert.Single(server.Requests[0].GetProperty("tools").EnumerateArray());
+        var declaration = responses ? tool : tool.GetProperty("function");
+        Assert.Equal("office", declaration.GetProperty("name").GetString());
+        var properties = declaration.GetProperty("parameters").GetProperty("properties");
+        Assert.Equal("string", properties.GetProperty("command").GetProperty("anyOf")[0].GetProperty("type").GetString());
+        var request = Assert.Single(host.Tools);
+        Assert.Same(OfficeTool.Declaration, request.Tool);
+        Assert.Equal(turn.TurnId, request.TurnId);
+        Assert.Equal("inspect", request.CallId);
+        Assert.True(JsonElement.DeepEquals(JsonElement.Parse(args), request.Arguments));
+        var saved = await File.ReadAllTextAsync(Transcript, token);
+        Assert.DoesNotContain("sensitive", saved);
+        var recorded = JsonElement.Parse(saved).GetProperty("items")[1].GetProperty("tools")[0].GetProperty("tool");
+        Assert.Equal("office", recorded.GetProperty("name").GetString());
+        Assert.Equal("Octopus", recorded.GetProperty("source").GetString());
+        await File.WriteAllTextAsync(Transcript, "{", token);
+        await FreeHandContext.RestoreBackupAsync(DirectoryPath, "session", token);
+        await FreeHandContext.EnsureAsync(DirectoryPath, "session", create: false, token);
+        Assert.Equal(saved, await File.ReadAllTextAsync(Transcript, token));
+
+        var next = turn with { TurnId = Guid.NewGuid(), WirePrompt = "next", OfficeAvailable = false };
+        await new FreeHandLoop().RunAsync(server.Endpoint, null, next, host, token);
+        Assert.Empty(host.Calls);
+        Assert.Single(host.Tools);
+        Assert.False(server.Requests[2].TryGetProperty("tools", out var tools)
+            && tools.ValueKind == JsonValueKind.Array && tools.GetArrayLength() > 0);
+        Assert.All(server.Requests.Skip(1), body =>
+        {
+            var history = body.GetProperty(responses ? "input" : "messages").GetRawText();
+            Assert.Contains("inspect", history);
+            Assert.Contains("office view report.docx text", history);
+            Assert.Contains("result-[clean]", history);
+            Assert.DoesNotContain("sensitive", history);
+        });
+    }
+
+    [Theory]
+    [InlineData("office", "extension")]
+    [InlineData("load_skill", "Octopus")]
+    public async Task FreeHandHistoryStillRejectsOtherExtensionIdentities(string name, string source)
+    {
+        var token = TestContext.Current.CancellationToken;
+        await FreeHandContext.EnsureAsync(DirectoryPath, "session", create: true, token);
+        var pair = $$"""
+            {"tool":{"turnId":"684e0631-403b-402f-80f4-4b3168e916be","callId":"id","name":"{{name}}","source":"{{source}}",
+            "arguments":{"command":"office view report.docx text"} }, "result":"Completed"}
+            """;
+        var items = """[{"role":"assistant","content":"","tools":[""" + pair + "]}]";
+        await File.WriteAllTextAsync(Transcript, EmptyDocument.Replace("[]", items, StringComparison.Ordinal), token);
+        await Assert.ThrowsAsync<InvalidDataException>(() => FreeHandContext.EnsureAsync(DirectoryPath, "session", create: false, token));
+    }
 
     [Fact]
     public async Task EditsWithinBatchReplaceModelInputAndSurviveRestartWithoutReplayingCommands()
@@ -246,6 +328,7 @@ public sealed class FreeHandTranscriptTests : IDisposable
     private sealed class EditingHost(Func<BashRequest, CancellationToken, Task> edit) : IFreeHandTurnHost
     {
         internal List<string> Calls { get; } = [];
+        internal List<AgentToolRequest> Tools { get; } = [];
         internal Func<CancellationToken, Task>? OnText { get; init; }
 
         public ValueTask WriteTextAsync(string messageId, string delta, CancellationToken cancellationToken) =>
@@ -256,6 +339,12 @@ public sealed class FreeHandTranscriptTests : IDisposable
             Calls.Add(request.CallId);
             await edit(request, cancellationToken);
             return new(BashStatus.Completed, 0, request.CallId + "-result", false);
+        }
+
+        public Task<string> InvokeToolAsync(AgentToolRequest request, CancellationToken cancellationToken)
+        {
+            Tools.Add(request);
+            return Task.FromResult("result-sensitive");
         }
     }
 

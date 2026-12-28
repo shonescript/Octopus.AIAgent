@@ -1,6 +1,7 @@
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
+using System.Text.Json.Nodes;
 using Octopus.Acp.Dialects;
 using Octopus.Acp.Process;
 using Octopus.Acp.Protocol;
@@ -11,6 +12,7 @@ using Octopus.App.Localization;
 using Octopus.FreeHand;
 using Octopus.FreeHand.Sessions;
 using Octopus.FreeHand.Shell;
+using Octopus.InProcessAgents;
 using Octopus.Platform;
 
 namespace Octopus.App.AgentGui.InProcess;
@@ -336,6 +338,7 @@ internal sealed class InProcessSession(
                 ContextDirectory = lease.DirectoryPath,
                 RequireExistingContext = true,
                 BashAvailable = executable is not null,
+                OfficeAvailable = binding?.Approval.DecideAsync is not null && definition.AllowsTool(OfficeTool.Name),
                 OnContextOmitted = _ => Notice(AppLangResourceKind.AiAgentContextOmitted),
                 OnInvalidContextEdit = () => Notice(AppLangResourceKind.FreeHandInvalidEdit),
                 SanitizeToolText = InProcessHistory.Clean,
@@ -458,13 +461,47 @@ internal sealed class InProcessSession(
             AgentToolRequest request, AiAgentToolRegistration registration, CancellationToken cancellationToken) =>
             InvokeAsync(request, registration, cancellationToken);
 
+        private bool CanInvoke(AgentToolRequest request, AiAgentToolRegistration? registration)
+        {
+            // FreeHand has no extension catalog. Only the built-in declaration may use the Office handler.
+            if (request.Tool.Name == OfficeTool.Name)
+            {
+                return turn.OfficeAvailable && registration is null && ReferenceEquals(request.Tool, OfficeTool.Declaration)
+                    && OfficeTool.Accepts(request.Arguments);
+            }
+            return context is not null && (registration is null
+                ? context.Tools.Contains(request.Tool)
+                : ReferenceEquals(request.Tool, registration.Declaration));
+        }
+
+        private AiAgentOperation OfficeOperation(JsonElement arguments)
+        {
+            var command = OfficePreview(arguments.GetProperty("command"));
+            return new(OfficeTool.Declaration.Source, OfficeTool.Name, command, "1", default, async ct =>
+            {
+                var result = await OfficeTool.ExecuteAsync(lease.Metadata.Scope.WorkingDirectory, arguments, ct).ConfigureAwait(false);
+                return new(result.Status is "Completed" or "Truncated", result.Status, result.Output);
+            });
+        }
+
+        private static string OfficePreview(JsonElement command)
+        {
+            if (command.ValueKind == JsonValueKind.String) return InProcessHistory.Clean(command.GetString() ?? throw Unsupported());
+            // Preserve the exact argument boundaries when the caller supplied a pre-tokenized command.
+            var preview = new JsonArray();
+            foreach (var part in command.EnumerateArray())
+            {
+                preview.Add(JsonValue.Create(InProcessHistory.Clean(part.GetString() ?? throw Unsupported())));
+            }
+            return preview.ToJsonString();
+        }
+
         private async Task<string> InvokeAsync(
             AgentToolRequest request, AiAgentToolRegistration? registration, CancellationToken cancellationToken)
         {
             cancellationToken.ThrowIfCancellationRequested();
             token.ThrowIfCancellationRequested();
-            if (request.TurnId != turn.TurnId || string.IsNullOrWhiteSpace(request.CallId) || approval is null || context is null
-                || !(registration is null ? context.Tools.Contains(request.Tool) : ReferenceEquals(request.Tool, registration.Declaration))
+            if (request.TurnId != turn.TurnId || string.IsNullOrWhiteSpace(request.CallId) || approval is null || !CanInvoke(request, registration)
                 || Interlocked.Exchange(ref _executing, 1) != 0)
             {
                 throw Unsupported();
@@ -475,7 +512,8 @@ internal sealed class InProcessSession(
                 if (!_calls.Add(request.CallId)) throw Unsupported();
                 Flush();
                 owner.ValidateExecution(turn, token);
-                var operation = registration is null ? context.Resolve(request) : AiAgentSessionServices.ResolveExtension(request, registration);
+                var operation = request.Tool.Name == OfficeTool.Name ? OfficeOperation(request.Arguments)
+                    : registration is null ? context?.Resolve(request) : AiAgentSessionServices.ResolveExtension(request, registration);
                 var stamp = $"{request.Tool.Name}\n{operation?.Version}\n{request.Arguments.GetRawText()}";
                 var pending = new FreeHandEvent(turn.TurnId, "tool")
                 {

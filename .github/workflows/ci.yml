@@ -24,6 +24,8 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+        with:
+          submodules: true
 
       - uses: actions/setup-dotnet@v4
         with:
@@ -35,7 +37,7 @@ jobs:
         run: dotnet restore Octopus.slnx
 
       - name: Check formatting
-        run: dotnet format whitespace Octopus.slnx --verify-no-changes --no-restore
+        run: dotnet format whitespace Octopus.slnx --verify-no-changes --no-restore --exclude third_party/officecli
 
       - name: Verify update manifest public keys
         run: python3 tools/verify-install-keys.py
@@ -58,6 +60,8 @@ jobs:
             runner: windows-latest
     steps:
       - uses: actions/checkout@v4
+        with:
+          submodules: true
 
       - uses: actions/setup-dotnet@v4
         with:

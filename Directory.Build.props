@@ -22,6 +22,9 @@
         <PublishDocumentationFiles>false</PublishDocumentationFiles>
         <PublishReferencesDocumentationFiles>false</PublishReferencesDocumentationFiles>
         <ManagePackageVersionsCentrally>true</ManagePackageVersionsCentrally>
+        <!-- Preserve Release on transitive references to officecore, which lives outside the desktop solution.
+             Otherwise MSBuild resets the configuration to Debug for projects with no solution mapping. -->
+        <ShouldUnsetParentConfigurationAndPlatform Condition="'$(SolutionFileName)' == 'Octopus.slnx'">false</ShouldUnsetParentConfigurationAndPlatform>
         <!-- The address of the official Octopus service (https://…), compiled into the desktop and phone apps:
              sign-in, default relay, and update checks go here. Override with -p:OctopusServiceUrl=… -->
         <OctopusServiceUrl Condition="'$(OctopusServiceUrl)' == ''">https://octoterm.si</OctopusServiceUrl>

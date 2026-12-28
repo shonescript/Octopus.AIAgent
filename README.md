@@ -146,6 +146,7 @@ The gateway stays available in the tray. If you quit, managed clients need Octop
 - Supports scrollback up to 100,000 lines, clickable **OSC 8 hyperlinks**, `Ctrl` / `Cmd` + click on local file paths (including `:line:col`) to open in the workspace editor, clipboard image paste (auto-saved to a temporary PNG path), Kitty extended keyboard protocol, full IME / CJK input, and platform-native shortcuts.
 
 ### Files, Code Editor, Viewers & Git Integration
+- FreeHand and AIAgent can create, read, and edit Word, Excel, and PowerPoint documents in the current workspace with the built-in **Office tool**. It calls [OfficeCLI](https://github.com/shonescript/officecli)'s `officecore` in process and follows the session approval settings. It needs no OfficeCLI or Bash installation. Use `office help` to list supported commands or `office view report.docx text` to read a document.
 - **Lazy-Loaded Explorer**: Zero background overhead when closed; loads on demand with colored VS Code-style file icons, full file-tree CRUD (move to Trash where supported), drag-and-drop into agent prompts, and fast workspace-wide filename search.
 - **Code Editor & Built-In Viewers**: Syntax-highlighted editor with **LSP** navigation (`AwAUI.Arc.Editor.Controls.Lsp`), inline AI edit & diff review, built-in **`octopus.git-gutter`** live gutter bars, side-by-side **Markdown editor & live preview with native Mermaid diagrams and RaTeX math**, native **Web / HTML Preview** (`AwAUI.WebView`), image/SVG/animated viewer, and Diff viewer.
 - **Multi-Repo Git & Branch Graph**: Auto-detects multiple Git repositories in one workspace; inspect changes, stage/unstage files or individual hunks, commit/amend with raw Git output, browse commit diffs on a **real-lane Git Branch Graph**, and manage Git Worktrees.
@@ -249,6 +250,8 @@ Desktop and CLI data are stored uniformly under `.octopus` in your home director
 
 ### Quick Start
 
+Desktop, FreeHand, and AIAgent builds require the `third_party/officecli` submodule. Add `--recurse-submodules` to `git clone`, or run `git submodule update --init -- third_party/officecli` from the root of an existing checkout.
+
 ```bash
 # Run the desktop application (AwAUI)
 dotnet run --project src/Octopus.App
@@ -261,7 +264,7 @@ dotnet run --project src/Octopus.Cli -- --help
 
 # Build and verify formatting
 dotnet build Octopus.slnx
-dotnet format whitespace Octopus.slnx --verify-no-changes
+dotnet format whitespace Octopus.slnx --verify-no-changes --exclude third_party/officecli
 
 # Run tests (use the chunked runner for Octopus.App.Tests)
 dotnet test tests/Octopus.Agents.Tests

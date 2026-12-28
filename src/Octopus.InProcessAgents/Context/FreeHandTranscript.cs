@@ -1,6 +1,7 @@
 using System.Text.Json;
 using System.Text.Json.Serialization;
 using Microsoft.Extensions.AI;
+using Octopus.InProcessAgents;
 
 namespace Octopus.FreeHand.Context;
 
@@ -65,7 +66,9 @@ internal sealed record TranscriptDocument(int SchemaVersion, string SessionId, L
                         throw new InvalidDataException("Invalid Bash pair.");
                     }
                 }
-                else if (!allowTools || pair.Tool is not { } tool || !AgentTool.ValidName(tool.Name) || string.IsNullOrWhiteSpace(tool.Source)
+                // History survives changes in tool availability. FreeHand still excludes arbitrary extension calls.
+                else if (pair.Tool is not { } tool || !AgentTool.ValidName(tool.Name) || string.IsNullOrWhiteSpace(tool.Source)
+                    || (!allowTools && (tool.Name != OfficeTool.Name || tool.Source != OfficeTool.Declaration.Source))
                     || tool.Arguments.ValueKind != JsonValueKind.Object || !UniqueKeys(tool.Arguments))
                 {
                     throw new InvalidDataException("Invalid extension tool pair.");

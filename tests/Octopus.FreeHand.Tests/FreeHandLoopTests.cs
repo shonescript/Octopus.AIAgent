@@ -181,6 +181,22 @@ public sealed partial class FreeHandLoopTests
         Assert.Empty(_host.Requests);
     }
 
+    [Theory]
+    [InlineData(false, """{"command":"office view report.docx text"}""")]
+    [InlineData(true, "{}")]
+    [InlineData(true, """{"command":42}""")]
+    public async Task DisabledOrInvalidOfficeCallPreventsDispatchOfTheWholeBatch(bool available, string arguments)
+    {
+        var turn = _turn with { OfficeAvailable = available };
+        await using var server = new LocalSseFixture(Call() + Call(1, "second", "office", arguments) + Finish("tool_calls"));
+        await Assert.ThrowsAsync<InvalidDataException>(() =>
+            _loop.RunAsync(server.Endpoint, null, turn, _host, TestContext.Current.CancellationToken));
+        Assert.Empty(_host.Requests);
+        var names = Assert.Single(server.Requests).GetProperty("tools").EnumerateArray()
+            .Select(tool => tool.GetProperty("function").GetProperty("name").GetString());
+        Assert.Equal(available, names.Contains("office", StringComparer.Ordinal));
+    }
+
     [Fact]
     public async Task CallIdsAreUniqueAcrossModelRequestsButScopedToOneUserTurn()
     {

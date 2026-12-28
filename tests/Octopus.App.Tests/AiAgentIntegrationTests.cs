@@ -1,3 +1,4 @@
+using System.IO.Compression;
 using System.Text.Json;
 using Microsoft.Extensions.DependencyInjection;
 using Octopus.Agents;
@@ -21,6 +22,28 @@ namespace Octopus.App.Tests;
 public sealed class AiAgentIntegrationTests
 {
     private const string AgentId = "aiagent";
+
+    [Fact]
+    public async Task OfficeCreatesDocumentsInTheSelectedWorktreeWithoutBash()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        using var host = await StartAsync(ct, bashMissing: true);
+        var project = await ProjectAsync(host, ct);
+        var worktree = AddWorktree(host, project);
+        var request = Function(true, "create", "office", """{"command":["office","create","draft report.docx"]}""");
+        await using var server = new LocalSseFixture(request, Reply(true, "created"));
+        var (controller, _) = await OpenAsync(host, server, ProviderProtocol.OpenAIChat, worktree.Id, ct);
+        var turn = controller.SendPromptAsync("draft a report", cancellationToken: ct);
+        var card = await CardAsync(controller, turn, ct);
+        Assert.Equal("office", card.ToolName);
+        Assert.Equal("""["office","create","draft report.docx"]""", card.ToolArguments);
+        Assert.True(controller.Bridge.TryApprove(card.Id));
+        await turn.WaitAsync(TimeSpan.FromSeconds(30), ct);
+        Assert.Contains("Completed", server.Requests[1].GetRawText(), StringComparison.Ordinal);
+        Assert.False(File.Exists(Path.Combine(host.Root, "primary", "draft report.docx")));
+        using var document = ZipFile.OpenRead(Path.Combine(worktree.Path, "draft report.docx"));
+        Assert.NotNull(document.GetEntry("word/document.xml"));
+    }
 
     [Theory]
     [InlineData(ProviderProtocol.OpenAIChat)]

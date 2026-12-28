@@ -1,6 +1,7 @@
 using System.Text.Json;
 using Octopus.FreeHand;
 using Octopus.FreeHand.Tests;
+using Octopus.InProcessAgents;
 using static Octopus.FreeHand.Tests.LocalSseFixture;
 
 namespace Octopus.AiAgent.Tests;
@@ -193,6 +194,7 @@ public sealed class AiAgentLoopTests : IDisposable
 
     [Theory]
     [InlineData("bash")]
+    [InlineData("office")]
     [InlineData("load_skill")]
     [InlineData("unusable tool name")]
     public async Task NamesCannotTakeOverAnotherTool(string name)
@@ -203,6 +205,63 @@ public sealed class AiAgentLoopTests : IDisposable
             new AiAgentLoop().RunAsync(server.Endpoint, null, turn, _host, TestContext.Current.CancellationToken));
         Assert.Empty(server.Requests);
         Assert.Empty(_host.Ids);
+    }
+
+    [Theory]
+    [InlineData(FreeHandProtocol.ChatCompletions)]
+    [InlineData(FreeHandProtocol.Responses)]
+    public async Task OfficeOnlyDefinitionDelegatesEachCallToTheTurnHost(FreeHandProtocol protocol)
+    {
+        var token = TestContext.Current.CancellationToken;
+        var turn = Turn with { Protocol = protocol, OfficeAvailable = true };
+        var definition = new AiAgentDefinition { AllowedTools = new HashSet<string> { "office" } };
+        var create = Batch(protocol, ("write", "office", """{"command":"office create report.docx"}"""));
+        await using var server = Server(protocol, create, Reply(protocol, "done"));
+        await new AiAgentLoop(definition).RunAsync(server.Endpoint, null, turn, _host, token);
+
+        var request = Assert.Single(_host.Extensions);
+        Assert.Same(OfficeTool.Declaration, request.Tool);
+        Assert.Equal("office create report.docx", request.Arguments.GetProperty("command").GetString());
+        Assert.Equal("write", Assert.Single(_host.Ids));
+        Assert.All(server.Requests, body =>
+        {
+            var declaration = Assert.Single(body.GetProperty("tools").EnumerateArray());
+            if (protocol == FreeHandProtocol.ChatCompletions) declaration = declaration.GetProperty("function");
+            Assert.Equal("office", declaration.GetProperty("name").GetString());
+        });
+        Assert.Contains("Denied", server.Requests[1].GetRawText());
+        Assert.False(File.Exists(Path.Combine(_root.FullName, "report.docx")));
+    }
+
+    [Theory]
+    [InlineData(false, true)]
+    [InlineData(true, false)]
+    public async Task OfficeRequiresBothHostCapabilityAndDefinitionPermission(bool available, bool allowed)
+    {
+        var turn = Turn with { OfficeAvailable = available };
+        var definition = new AiAgentDefinition { AllowedTools = new HashSet<string> { allowed ? "office" : "bash" } };
+        var request = Call(name: "office", arguments: """{"command":"office view report.docx text"}""") + Finish("tool_calls");
+        await using var server = new LocalSseFixture(request);
+        await Assert.ThrowsAsync<InvalidDataException>(() =>
+            new AiAgentLoop(definition).RunAsync(server.Endpoint, null, turn, _host, TestContext.Current.CancellationToken));
+        Assert.Empty(_host.Ids);
+        var body = Assert.Single(server.Requests);
+        if (body.TryGetProperty("tools", out var tools)) Assert.DoesNotContain("\"office\"", tools.GetRawText());
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task RegisteredExtensionsCannotClaimOfficeEvenWhenUnavailable(bool available)
+    {
+        var source = new Source { Tool = Lookup with { Name = "office" } };
+        var loop = new AiAgentLoop(toolSources: [source]);
+        var turn = Turn with { OfficeAvailable = available };
+        await using var server = new LocalSseFixture();
+        await Assert.ThrowsAsync<InvalidDataException>(() =>
+            loop.RunAsync(server.Endpoint, null, turn, _host, TestContext.Current.CancellationToken));
+        Assert.Empty(server.Requests);
+        Assert.Equal(0, source.Executions);
     }
 
     [Fact]
@@ -345,7 +404,7 @@ public sealed class AiAgentLoopTests : IDisposable
     {
         string IAiAgentToolSource.Source => Lookup.Source;
 
-        internal AgentTool Tool { get; } = Lookup with { Name = "docs_lookup" };
+        internal AgentTool Tool { get; init; } = Lookup with { Name = "docs_lookup" };
         internal AiAgentBinding? LastBinding { get; private set; }
         internal int Executions { get; private set; }
 

@@ -1,3 +1,4 @@
+using System.Text.Json;
 using Octopus.Acp.Dialects;
 using Octopus.Acp.Process;
 using Octopus.Acp.Protocol;
@@ -10,6 +11,7 @@ using Octopus.App.Collab;
 using Octopus.App.Localization;
 using Octopus.Core.Agents;
 using Octopus.FreeHand;
+using Octopus.InProcessAgents;
 using Xunit;
 
 namespace Octopus.App.Tests;
@@ -53,6 +55,7 @@ public sealed class FreeHandSessionTests
         Assert.Equal(Path.Combine(app.Paths.Root, start.SessionId), turn.ContextDirectory);
         Assert.False(turn.SimulateBash);
         Assert.False(turn.BashAvailable);
+        Assert.False(turn.OfficeAvailable);
         Assert.Equal("end_turn", result.StopReason);
         Assert.False(session.IsAwaitingIdle);
         Assert.All(events, e =>
@@ -80,6 +83,32 @@ public sealed class FreeHandSessionTests
         await session.CloseSessionAsync(ct);
         Assert.True(session.ProcessExited.IsCompletedSuccessfully);
         Assert.False(session.IsConnected);
+    }
+
+    [Fact]
+    public async Task FreeHand_host_rejects_an_office_lookalike_and_unregistered_extensions_before_approval()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        using var app = AwTestApp.Fresh();
+        var binding = new InProcessBinding("local", null, "tab") { BackendRef = "provider:p" };
+        binding.Approval.DecideAsync = static (_, _, _) => throw new InvalidOperationException("Unexpected approval request.");
+        var fixture = new ModelFixture
+        {
+            InvokeToolsAsync = static async (turn, host, token) =>
+            {
+                Assert.True(turn.OfficeAvailable);
+                var arguments = JsonElement.Parse("""{"command":"office create unexpected.docx"}""");
+                var copy = OfficeTool.Declaration with { };
+                await Assert.ThrowsAsync<NotSupportedException>(() =>
+                    host.InvokeToolAsync(new(turn.TurnId, "copy", copy, arguments), token));
+                await Assert.ThrowsAsync<NotSupportedException>(() =>
+                    host.InvokeToolAsync(new(turn.TurnId, "other", copy with { Name = "other" }, arguments), token));
+            },
+        };
+        await using var session = fixture.CreateSession(app.Paths.Root, binding);
+        await session.StartAsync(app.Paths.Root, cancellationToken: ct);
+        await session.PromptAsync("check", cancellationToken: ct);
+        Assert.False(File.Exists(Path.Combine(app.Paths.Root, "unexpected.docx")));
     }
 
     [Fact]
@@ -257,7 +286,10 @@ public sealed class FreeHandSessionTests
         internal int SecretReads { get; private set; }
         internal string Endpoint { get; set; } = "https://example.invalid";
 
-        internal InProcessSession CreateSession(string root) => new(Resolve("model"), root, root, Resolve, ReadSecretAsync, this);
+        internal Func<FreeHandTurn, IFreeHandTurnHost, CancellationToken, Task>? InvokeToolsAsync { get; init; }
+
+        internal InProcessSession CreateSession(string root, InProcessBinding? binding = null) =>
+            new(Resolve("model"), root, root, Resolve, ReadSecretAsync, this, binding);
 
         private InProcessBackend Resolve(string? model) =>
             new(BackendRef: "provider:p", ProviderId: "p", DisplayName: "Provider", Protocol: ProviderProtocol.OpenAIResponses,
@@ -276,6 +308,7 @@ public sealed class FreeHandSessionTests
         {
             Turns.Add(turn);
             turn.OnAccepted?.Invoke();
+            if (InvokeToolsAsync is not null) await InvokeToolsAsync(turn, host, cancellationToken);
             if (FailFirstTurn && Turns.Count == 1) throw new InvalidDataException("private diagnostic");
             await host.WriteTextAsync("first", "前", cancellationToken);
             var result = await host.InvokeBashAsync(new BashRequest(turn.TurnId, "1", "printf test", "", 10, false), cancellationToken);

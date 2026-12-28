@@ -1,0 +1,2 @@
+# Submodules retain their own analyzer and formatting policies.
+root = true

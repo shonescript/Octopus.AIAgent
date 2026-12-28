@@ -146,6 +146,7 @@
 - 支持最高 100,000 行历史回滚、可点击的 **OSC 8 超链接**、按住 `Ctrl` / `Cmd` 点击本地文件路径（含 `:行:列`）直达工作区编辑器、剪贴板图片自动转存临时 PNG 并输入路径、Kitty 扩展键盘协议、完整中文输入法及平台原生快捷键。
 
 ### 文件、代码编辑器、查看器与 Git 集成
+- FreeHand 和 AIAgent 可通过内置 **Office 工具**在当前工作区创建、读取和编辑 Word、Excel、PowerPoint 文档。工具在进程内调用 [OfficeCLI](https://github.com/shonescript/officecli) 的 `officecore`，沿用会话审批设置，无需安装 OfficeCLI 或 Bash。可用 `office help` 查看支持的命令，或用 `office view report.docx text` 读取正文。
 - **按需加载的右侧工作区**：面板关闭时零开销；展开后提供彩色 VS Code 风格文件图标、完整文件树增删改（支持回收站）、拖拽文件/文件夹直接加入对话上下文，以及全工作区文件名快速搜索。
 - **代码编辑器与内置查看器**：支持语法高亮与 **LSP** 代码导航（`AwAUI.Arc.Editor.Controls.Lsp`）、内联 AI 编辑与 Diff 审阅、内置 **`octopus.git-gutter`** 实时变更槽列、左右分栏 **Markdown 编辑器与实时预览（原生支持 Mermaid 图表与 RaTeX 数学公式）**、原生 **Web / HTML 预览**（`AwAUI.WebView`）、图片（含 SVG 与动图）及 Diff 查看器。
 - **多仓库 Git 与分支图**：自动发现并同屏展示工作区内的多个 Git 仓库；支持改动列表、文件/单 Hunk 暂存、提交与 Amend 预填、真实泳道 **Git 分支图（Branch Graph）**与 Worktree 管理。
@@ -249,6 +250,8 @@
 
 ### 快速运行与测试
 
+构建桌面端、FreeHand 和 AIAgent 需要 `third_party/officecli` 子模块。克隆时请给 `git clone` 加上 `--recurse-submodules`，已有仓库可在根目录执行 `git submodule update --init -- third_party/officecli`。
+
 ```bash
 # 运行桌面端（AwAUI）
 dotnet run --project src/Octopus.App
@@ -261,7 +264,7 @@ dotnet run --project src/Octopus.Cli -- --help
 
 # 构建并校验代码格式
 dotnet build Octopus.slnx
-dotnet format whitespace Octopus.slnx --verify-no-changes
+dotnet format whitespace Octopus.slnx --verify-no-changes --exclude third_party/officecli
 
 # 运行测试（Octopus.App.Tests 请使用分片测试脚本）
 dotnet test tests/Octopus.Agents.Tests

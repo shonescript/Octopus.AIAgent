@@ -10,5 +10,14 @@
         <InternalsVisibleTo Include="Octopus.FreeHand.Tests" />
         <ProjectReference Include="../Octopus.FileSystem/Octopus.FileSystem.csproj" />
         <ProjectReference Include="../Octopus.Platform/Octopus.Platform.csproj" />
+        <ProjectReference Include="../../third_party/officecli/src/officecore/officecore.csproj" />
+    </ItemGroup>
+    <ItemGroup>
+        <EmbeddedResource Include="../../third_party/officecli/schemas/help/**/*.json"
+                          LogicalName="OfficeHelp.%(RecursiveDir)%(Filename)%(Extension)" WithCulture="false" />
+        <None Include="../../third_party/officecli/LICENSE" Link="OfficeCLI.LICENSE.txt" CopyToOutputDirectory="PreserveNewest" />
+        <None Include="../../third_party/officecli/NOTICE" Link="OfficeCLI.NOTICE.txt" CopyToOutputDirectory="PreserveNewest" />
+        <None Include="../../third_party/officecli/THIRD-PARTY-NOTICES.txt" Link="OfficeCLI.THIRD-PARTY-NOTICES.txt"
+              CopyToOutputDirectory="PreserveNewest" />
     </ItemGroup>
 </Project>

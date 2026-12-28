@@ -22,6 +22,7 @@ public sealed record FreeHandTurn(
     public Action<string>? OnContextOmitted { get; init; }
     public Func<string, string>? SanitizeToolText { get; init; }
     public bool SimulateBash { get; init; }
+    public bool OfficeAvailable { get; init; }
     public string? AdditionalInstructions { get; init; }
     public IReadOnlyList<AgentTool> Tools { get; init; } = [];
     public Func<IReadOnlyList<AgentMessage>, string?>? TaskMemory { get; init; }
