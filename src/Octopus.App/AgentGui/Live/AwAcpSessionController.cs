@@ -1964,7 +1964,7 @@ public sealed partial class AwAcpSessionController : ICollabSessionBridge, IAsyn
         CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(payload);
-        if (!string.IsNullOrWhiteSpace(payload.CustomAgentId))
+        if (State.Composer.IsAiAgent || !string.IsNullOrWhiteSpace(payload.CustomAgentId))
         {
             SelectCustomAgent(payload.CustomAgentId);
         }

@@ -1,6 +1,6 @@
 # Octopus 通用进程内 AIAgent 接入方案
 
-> **修订版 · 待批准**　2026-12-28　基线为 Octopus `a8878192`（FreeHand P5）。批准后一次开发、一次联合验收。以下均为拟议设计。
+> **修订版已批准 · 已实现，待用户验收**　2026-12-28　基线为 Octopus `a8878192`（FreeHand P5）。方案版本为 `8fcde466`。参见[联合验收记录](AIAgent联合验收记录.md)和当前代码入口。
 
 ## 1. 产品定位与使用体验
 
@@ -26,7 +26,7 @@
 
 ## 2. 共用实现与扩展方式
 
-[FreeHandLoop](../src/Octopus.FreeHand/FreeHandLoop.cs) 已基于 MAF 的 `ChatClientAgent` 实现双协议工具循环。以通过验收的 [FreeHand 设计与实现](FreeHand移植实施方案.md) 为本地能力基线。ShoneCode 仅供对照 MAF 用法，构建和运行均不依赖相邻仓库。沿用 [集中依赖版本](../Directory.Packages.props) 中的 `Microsoft.Agents.AI` 1.29.0、`Microsoft.Extensions.AI` 和 `Microsoft.Extensions.AI.OpenAI` 11.0.1。
+[FreeHandLoop](../src/Octopus.FreeHand/FreeHandLoop.cs) 和 [AiAgentLoop](../src/Octopus.AiAgent/AiAgentLoop.cs) 通过 [InProcessLoop](../src/Octopus.InProcessAgents/InProcessLoop.cs) 共用基于 MAF `ChatClientAgent` 的双协议工具循环。以通过验收的 [FreeHand 设计与实现](FreeHand移植实施方案.md) 为本地能力基线。ShoneCode 仅供对照 MAF 用法，构建和运行均不依赖相邻仓库。沿用 [集中依赖版本](../Directory.Packages.props) 中的 `Microsoft.Agents.AI` 1.29.0、`Microsoft.Extensions.AI` 和 `Microsoft.Extensions.AI.OpenAI` 11.0.1。
 
 ```mermaid
 flowchart TD
@@ -51,7 +51,7 @@ flowchart TD
   L -.-> UI
 ```
 
-| 拟落点 | 职责 |
+| 实现位置 | 职责 |
 |---|---|
 | `src/Octopus.InProcessAgents/` | 无 UI 的共用库。从 FreeHand 提取模型客户端、流结束校验、分轮请求与结果配对、Bash、后台任务、上下文校验和会话锁等通用机制。保留可注入的工具声明、参数解析、上下文读写和事件接口 |
 | [Octopus.FreeHand](../src/Octopus.FreeHand/) | 保留原入口、指令、仅 Bash 的工具契约、磁盘格式和开关。用薄适配接入共用实现，既有会话无需迁移 |
@@ -68,21 +68,21 @@ flowchart TD
 - **工具**　`IAiAgentToolSource` 提供稳定标识、给模型的名称、输入 schema、来源与执行入口。Bash、技能读取、MCP 和已授权插件都通过注册表分派。只把声明发给 MAF，执行入口保留在宿主。新增工具自动经过同一套校验、审批、取消、用量与历史机制。
 - **约束**　先按 Octopus 的会话覆盖规则解析用户的有效选择，再与定义允许的能力、设备及项目策略、插件授权取交集。自定义指令、技能正文、记忆和工具输出均不能修改宿主权限。工具筛选只约束可分派的工具，允许 Bash 仍意味着当前用户的系统访问能力。
 
-**本次提供可用的定制入口。** 复用 [自定义文件发现](../src/Octopus.Plugins/Customizations/AgentCustomizationService.cs)、`Agents.Customizations.AgentFileLocations` 和 [CustomAgentPromptTracker](../src/Octopus.Plugins/Customizations/CustomAgentPrompt.cs)，让用户在 AIAgent 输入框选择、切换和取消已有自定义 Agent。文件提供角色指令。跟踪器只在提交受理时确认一次选择或内容变化，失败时保留选择与草稿。每次调用模型都装配一份当前生效的角色指令，包括同回合工具续答和后续回合。切换或取消时替换或移除指令，不将激活文本写入 transcript。自定义文件不能声明可执行委托、改写服务地址或授予完全访问。开发者可通过依赖注入注册更窄的定义及新的上下文或工具来源，无需再写会话循环、传输层或插件系统。
+**本次提供可用的定制入口。** 复用 [自定义文件发现](../src/Octopus.Plugins/Customizations/AgentCustomizationService.cs)、`Agents.Customizations.AgentFileLocations` 和 [CustomAgentPromptTracker.BuildActivation](../src/Octopus.Plugins/Customizations/CustomAgentPrompt.cs)，让用户在 AIAgent 输入框选择、切换和取消已有自定义 Agent。文件提供角色指令。[桌面会话](../src/Octopus.App/AgentGui/InProcess/InProcessSession.cs) 在提交受理时写入所选角色 ID，受理前失败时保留选择与草稿。每次调用模型都装配一份当前生效的角色指令，包括同回合工具续答和后续回合。切换或取消时替换或移除指令，不将激活文本写入 transcript。自定义文件不能声明可执行委托、改写服务地址或授予完全访问。开发者可通过依赖注入注册更窄的定义及新的上下文或工具来源，无需再写会话循环、传输层或插件系统。
 
 ## 3. 与 FreeHand 一致的本地能力
 
 ### 文件、命令和后台任务
 
 - **文件上下文**　沿用 `SelectedPaths` 和实际工作目录。普通附件、拖放及文件提及仅带路径，不自动上传文件正文或编辑器未保存缓冲。路径供模型定位，命令可以访问未附加的文件。模型可经获准的 Bash 直接读取、创建、修改、删除文件并执行 Git、构建和测试命令。写入立即影响磁盘，沿用编辑器的外部变更提示和 Git 差异查看，无需另行接受或保存。
-- **执行环境**　复用 [FreeHandShell](../src/Octopus.FreeHand/Shell/FreeHandShell.cs) 和平台定位。Windows 使用 Git Bash，Linux 和 macOS 使用 bash。命令以当前用户权限运行，工作目录设为会话绑定的项目或 worktree 根。**工作目录不提供沙箱隔离**，命令可以访问当前用户有权限访问的其他位置。缺少 Bash 时明确提示并移除该工具，下一回合重新检测，对话、技能、记忆和可用的 MCP 仍能工作。
+- **执行环境**　复用 [FreeHandShell](../src/Octopus.InProcessAgents/Shell/FreeHandShell.cs) 和平台定位。Windows 使用 Git Bash，Linux 和 macOS 使用 bash。命令以当前用户权限运行，工作目录设为会话绑定的项目或 worktree 根。**工作目录不提供沙箱隔离**，命令可以访问当前用户有权限访问的其他位置。缺少 Bash 时明确提示并移除该工具，下一回合重新检测，对话、技能、记忆和可用的 MCP 仍能工作。
 - **前台**　共用 `bash(command, description, timeout_s, background)`。默认前台，超时默认 120 秒，可设 1 至 86,400 秒。返回状态、退出码、输出及截断标记，沿用 40,000 字符上限。取消和超时终止受管进程树。
-- **后台**　复用 [BackgroundJobRegistry](../src/Octopus.FreeHand/Shell/BackgroundJobRegistry.cs) 和 [BackgroundJobLog](../src/Octopus.FreeHand/Shell/BackgroundJobLog.cs)。启动返回任务 ID，最终状态、输出、复制和终止在「后台终端」提供。日志按行脱敏，单文件上限 1 MiB，按现有规则清理超过 7 天的日志。后台输出不自动送入后续模型请求。
+- **后台**　复用 [BackgroundJobRegistry](../src/Octopus.InProcessAgents/Shell/BackgroundJobRegistry.cs) 和 [BackgroundJobLog](../src/Octopus.InProcessAgents/Shell/BackgroundJobLog.cs)。启动返回任务 ID，最终状态、输出、复制和终止在「后台终端」提供。日志按行脱敏，单文件上限 1 MiB，按现有规则清理超过 7 天的日志。后台输出不自动送入后续模型请求。
 - **停止范围**　正常回合结束保留后台任务。停止当前回合只清理该回合启动的任务，用户也可单独终止指定任务。关标签、清空、切换历史会话或退出应用时清理原会话全部任务。重启仅回放状态，缺终态的任务显示「已中断，结果未知」，不按旧 PID 操作进程。
 
 ### 权限与工具执行
 
-从 [FreeHandApprovalBridge](../src/Octopus.App/AgentGui/FreeHand/FreeHandApprovalBridge.cs) 和 [AwAgentTurnBridge](../src/Octopus.App/AgentGui/Live/AwAgentTurnBridge.cs) 提取共用决策逻辑。新会话默认「每次询问」。
+从 [InProcessApprovalBridge](../src/Octopus.App/AgentGui/InProcess/InProcessApprovalBridge.cs) 和 [AwAgentTurnBridge](../src/Octopus.App/AgentGui/Live/AwAgentTurnBridge.cs) 提取共用决策逻辑。新会话默认「每次询问」。
 
 | 权限 | 有效行为 |
 |---|---|
@@ -145,19 +145,19 @@ flowchart TD
 ### 一次发送如何执行
 
 1. **受理输入**　沿用 [AwAcpSessionController](../src/Octopus.App/AgentGui/Live/AwAcpSessionController.cs) 的队列、预算、发送前插件拦截和草稿恢复。分开传递可见原文、实际提示、路径、技能 ID 和定制选择。同一会话串行，不同标签可并行。排队项在实际发送时重新校验绑定和资源。受理回调只触发一次。
-2. **确定模型和上下文**　复用 [后端解析](../src/Octopus.App/AgentGui/FreeHand/FreeHandBackendResolver.cs) 和 [ChatClientFactory](../src/Octopus.FreeHand/Model/ChatClientFactory.cs)，只使用已启用、协议匹配的直连供应商，排除依赖临时代理的团队和 CoWork 记录。沿用 HTTPS 或回环 HTTP、凭据现取、请求头过滤、禁止自动重定向和隐式重试等约束。每回合按绑定组装基础指令、工作目录、全局及项目记忆、当前角色、技能、获准的插件上下文和工具声明。动态来源与对话正文分开，给模型明确标记来源。保留用户当前请求和完整工具对，目录摘要与可选片段按模型预算裁剪并提示。必要内容放不下时明确报错。
+2. **确定模型和上下文**　复用 [后端解析](../src/Octopus.App/AgentGui/InProcess/InProcessBackendResolver.cs) 和 [ChatClientFactory](../src/Octopus.InProcessAgents/Model/ChatClientFactory.cs)，只使用已启用、协议匹配的直连供应商，排除依赖临时代理的团队和 CoWork 记录。沿用 HTTPS 或回环 HTTP、凭据现取、请求头过滤、禁止自动重定向和隐式重试等约束。每回合按绑定组装基础指令、工作目录、全局及项目记忆、当前角色、技能、获准的插件上下文和工具声明。动态来源与对话正文分开，给模型明确标记来源。保留用户当前请求和完整工具对，目录摘要与可选片段按模型预算裁剪并提示。必要内容放不下时明确报错。
 3. **调用 MAF**　以 `ChatClientAgent` 作为 `Microsoft.Agents.AI.AIAgent` 实现，使用 `UseProvidedChatClientAsIs = true` 和 `AIFunctionFactory.CreateDeclaration`。每次 `RunStreamingAsync` 从宿主校验后的 transcript 和当前回合上下文构造输入。宿主独占工具循环，不挂自动函数执行中间件，不让 MAF 的另一份会话历史或供应商会话缓存叠加。Responses 关闭服务端存储，不续用 `ConversationId` 或 `previous_response_id`。
-4. **处理流**　共用 [ChatStreamPolicy](../src/Octopus.FreeHand/Model/ChatStreamPolicy.cs) 及 [StreamMapper](../src/Octopus.FreeHand/Model/StreamMapper.cs) 的流结束和用量语义，扩展工具解析。文本实时展示。Chat Completions 需要合法结束原因和 `[DONE]`，Responses 需要成功的 `response.completed`。整批校验结束状态、调用 ID、工具映射与参数，截断、重复 ID、未知工具或参数错误均不得触发该批审批或执行。纯工具响应有效，既无文本又无合法工具调用时才判为空回复。
+4. **处理流**　共用 [ChatStreamPolicy](../src/Octopus.InProcessAgents/Model/ChatStreamPolicy.cs) 及 [StreamMapper](../src/Octopus.InProcessAgents/Model/StreamMapper.cs) 的流结束和用量语义，扩展工具解析。文本实时展示。Chat Completions 需要合法结束原因和 `[DONE]`，Responses 需要成功的 `response.completed`。整批校验结束状态、调用 ID、工具映射与参数，截断、重复 ID、未知工具或参数错误均不得触发该批审批或执行。纯工具响应有效，既无文本又无合法工具调用时才判为空回复。
 5. **分派与续答**　按原顺序逐个审批、执行。每个已结算调用用原 ID 产生唯一的 `FunctionResultContent`，拒绝也有明确结果。每完成一个调用就保存有效工具对。批次中途取消时停止模型请求，只保存已结算的完整配对，下次发送和重开时均不带未完成的调用。按请求取最后一份用量快照，回合累加并单列缓存命中。沿用 FreeHand 每回合最多 32 次模型请求的上限，最后一次仍请求工具则停止并提示。
 
 ### 上下文与恢复
 
-AIAgent 会话使用独立的 `aiagent/v1/<项目 ID>/ai-<32 位 GUID>/`。与 FreeHand 共用文件锁、原子替换和恢复流程，保留各自的文档格式。FreeHand 的 [transcript](../src/Octopus.FreeHand/Context/FreeHandTranscript.cs) 只支持 Bash，AIAgent 单独定义通用工具对，包含回合与调用 ID、工具来源、名称、已处理的参数和结果。
+AIAgent 会话使用独立的 `aiagent/v1/<项目 ID>/ai-<32 位 GUID>/`。与 FreeHand 共用文件锁、原子替换和恢复流程，保留各自的文档格式。FreeHand 的 [transcript](../src/Octopus.InProcessAgents/Context/FreeHandTranscript.cs) 只支持 Bash，AIAgent 单独定义通用工具对，包含回合与调用 ID、工具来源、名称、已处理的参数和结果。
 
 | 数据 | 恢复和使用规则 |
 |---|---|
 | `meta.json`、`session.lock` | 校验 Agent 定义、项目、worktree、规范目录、供应商、协议和端点指纹。独占打开，已打开时聚焦原标签。保留会话选择和来源标识，重开重新核实有效性 |
-| `model/transcript.json`、`model/last-good.json` | 模型可经授权的前台 Bash 精简本会话内容。复用 [FreeHandContext](../src/Octopus.FreeHand/Context/FreeHandContext.cs) 的有效备份与校验流程。校验版本、会话 ID、角色、调用 ID 和完整配对，合并本轮已完成结果后供下一次请求使用。无效编辑回退并提示，重启遇损坏允许只读查看和显式恢复备份 |
+| `model/transcript.json`、`model/last-good.json` | 模型可经授权的前台 Bash 精简本会话内容。复用 [FreeHandContext](../src/Octopus.InProcessAgents/Context/FreeHandContext.cs) 的有效备份与校验流程。校验版本、会话 ID、角色、调用 ID 和完整配对，合并本轮已完成结果后供下一次请求使用。无效编辑回退并提示，重启遇损坏允许只读查看和显式恢复备份 |
 | `history/events.jsonl`、`approvals/decisions.jsonl`、`jobs/` | 独立保留时间线、工具摘要、权限来源、用量、任务结果及日志。回放只恢复显示，不重发请求、不执行历史工具、不复用许可、不把历史补回 transcript |
 
 **动态来源的生命周期**　同一回合复用已解析的上下文，下一回合刷新。自动注入的记忆、技能目录、选定技能正文、插件片段和工具声明不永久拼入用户消息。切换自定义指令时替换当前生效的片段。撤销立即影响后续工具授权。模型先前已收到的内容无法收回，已获准的工具结果和回复可能仍在 transcript 中。清空对话生成新会话 ID。模型从 transcript 删除的旧对话不得通过任务摘要、缓存或时间线重新出现。
@@ -166,11 +166,11 @@ AIAgent 会话使用独立的 `aiagent/v1/<项目 ID>/ai-<32 位 GUID>/`。与 F
 
 ## 6. 桌面集成与兼容性
 
-现有 [FreeHand 工作台逻辑](../src/Octopus.App/Runtime/AwWorkbenchRuntime.FreeHand.cs) 会清空 `McpServers` 并移除会话操作入口，控制器也会跳过自定义 Agent 和任务记忆。改造时逐处分清 `IsFreeHand` 表达的是具体身份、进程内路由还是某项能力。由内置定义统一声明 Bash、后台任务、可编辑上下文、技能、记忆、MCP 和自定义指令等能力，界面与执行端使用同一来源。
+[共用工作台逻辑](../src/Octopus.App/Runtime/AwWorkbenchRuntime.InProcess.cs) 仅为 FreeHand 清空 `McpServers`、移除服务入口并跳过自定义 Agent 和任务记忆。[AIAgent 工作台逻辑](../src/Octopus.App/Runtime/AwWorkbenchRuntime.AiAgent.cs) 按实际工作区解析资源和会话选择。由内置定义统一声明 Bash、后台任务、可编辑上下文、技能、记忆、MCP 和自定义指令等能力，界面与执行端使用同一来源。
 
 | 入口 | 本次改动 |
 |---|---|
-| [DesktopAgentCatalog](../src/Octopus.App/AgentGui/FreeHand/DesktopAgentCatalog.cs)、[桌面传输工厂](../src/Octopus.App/AgentGui/FreeHand/DesktopAgentTransportFactory.cs) | 按保留 ID 注册和分流。新增独立开关 `OCTOPUS_AIAGENT=0`，保留 `OCTOPUS_FREEHAND`。禁用时保留历史，拒绝同名外部条目或插件接管 |
+| [DesktopAgentCatalog](../src/Octopus.App/AgentGui/InProcess/DesktopAgentCatalog.cs)、[桌面传输工厂](../src/Octopus.App/AgentGui/InProcess/DesktopAgentTransportFactory.cs) | 按保留 ID 注册和分流。新增独立开关 `OCTOPUS_AIAGENT=0`，保留 `OCTOPUS_FREEHAND`。禁用时保留历史，拒绝同名外部条目或插件接管 |
 | [启动面板](../src/Octopus.App/Launcher/AwAgentLaunchPanel.awaui)、[启动菜单](../src/Octopus.App/Launcher/AwLauncherMenuView.awaui)、[模型选择器](../src/Octopus.App/AgentGui/AwEnginePickerView.awaui) | 增加内置标识和图标，提供供应商、模型、权限及 MCP 选择。隐藏外部 CLI 安装、登录和终端切换等无关选项 |
 | [工作台](../src/Octopus.App/Runtime/AwWorkbenchRuntime.cs)、[Shell](../src/Octopus.App/Shell/OctopusAwShell.awaui) | 统一项目默认值、快捷启动、恢复、目录绑定、设置页工作区和服务候选解析。模型或服务不可用时提供对应设置入口 |
 | [IAwAgentTransport](../src/Octopus.App/AgentGui/Live/IAwAgentTransport.cs)、[会话控制器](../src/Octopus.App/AgentGui/Live/AwAcpSessionController.cs) | 在后端准备和传输创建两处校验身份。通过 `AwAcpAgentTransport` 的会话委托适配 `IAcpSession`，共用进程内提交、事件与停止接口。外部 ACP 保留原工厂 |
@@ -181,7 +181,7 @@ AIAgent 会话使用独立的 `aiagent/v1/<项目 ID>/ai-<32 位 GUID>/`。与 F
 
 ## 7. 一次性交付和联合验收
 
-批准后一次完成共享实现、AIAgent、公共服务接入、双语界面、测试和验收记录。以下各项在同一版本联合验收。
+本次一次完成共享实现、AIAgent、公共服务接入、双语界面、测试和验收记录。以下各项在同一版本联合验收。
 
 | 验收项 | 可复核的通过条件 |
 |---|---|
@@ -198,4 +198,4 @@ AIAgent 会话使用独立的 `aiagent/v1/<项目 ID>/ai-<32 位 GUID>/`。与 F
 
 **工程检查**　执行 `dotnet format Octopus.slnx`、`dotnet format whitespace Octopus.slnx --verify-no-changes`、`dotnet build Octopus.slnx -c Release` 及相关非界面测试项目。桌面单类使用已构建的测试宿主，完整桌面测试用 `tools/run-app-tests.sh -c Release`。提交验收时附脱敏请求、工具执行次数、文件变化、界面截图和回归结果，分别注明本地模拟、实机验证及未覆盖环境。沿用 FreeHand 的 .NET 11 常规桌面构建验收，不自动发布。
 
-**本次待批准范围**　通用可扩展的 AIAgent、与 FreeHand 等价的本地能力，以及 Octopus 技能、记忆、MCP 和自定义 Agent 的完整接入。批准前仅修订方案，批准后一次开发、一次验收。
+**交付范围**　通用可扩展的 AIAgent、与 FreeHand 等价的本地能力，以及 Octopus 技能、记忆、MCP 和自定义 Agent 的接入。验证环境、已知基线问题及复核方法见[联合验收记录](AIAgent联合验收记录.md)。

@@ -67,6 +67,8 @@ flowchart TB
 
 ## 2. 项目结构与依赖
 
+> **后续目录调整**　以下保留 FreeHand P5 的原始设计。接入 [AIAgent](AIAgent移植实施方案.md) 后，[FreeHand 入口](../src/Octopus.FreeHand/FreeHandLoop.cs) 和历史格式保持兼容。模型、命令、上下文和会话已提取到 [Octopus.InProcessAgents](../src/Octopus.InProcessAgents/)，桌面适配见 [AgentGui/InProcess](../src/Octopus.App/AgentGui/InProcess/) 和 [AwWorkbenchRuntime.InProcess.cs](../src/Octopus.App/Runtime/AwWorkbenchRuntime.InProcess.cs)。
+
 只新增一个无 UI 的生产库和一个对应测试项目。桌面侧增加一组薄适配类。**依赖方向为 App → FreeHand，App → Acp**。FreeHand 不依赖 App、Acp、Runtime 或 AwAUI。平台定位通过已有 Platform 抽象或注入路径完成。模型 SDK 的类型尽量限制在新库内部。
 
 ```text

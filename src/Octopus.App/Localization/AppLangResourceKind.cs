@@ -4010,6 +4010,8 @@ public enum AppLangResourceKind
     AiAgentMemoryFallback,
     AiAgentSkillUnavailable,
     AiAgentSkillShadowed,
+    AiAgentSkillProjectLibrary,
+    AiAgentSkillGlobalLibrary,
     AiAgentSkillBuiltin,
     AiAgentSkillPlugin,
     AiAgentRisk,

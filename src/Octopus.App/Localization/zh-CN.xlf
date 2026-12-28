@@ -3963,6 +3963,8 @@
     <unit id="AiAgentMemoryFallback"><segment><source>No usable AGENTS.md found. Using CLAUDE.md.</source><target state="translated">未找到可用的 AGENTS.md，改用 CLAUDE.md。</target></segment></unit>
     <unit id="AiAgentSkillUnavailable"><segment><source>The skill or resource is unavailable, changed, or too large. Select it again.</source><target state="translated">技能或资源不可用、已变更或过大，请重新选择。</target></segment></unit>
     <unit id="AiAgentSkillShadowed"><segment><source>Same name</source><target state="translated">同名技能</target></segment></unit>
+    <unit id="AiAgentSkillProjectLibrary"><segment><source>Project library</source><target state="translated">项目技能库</target></segment></unit>
+    <unit id="AiAgentSkillGlobalLibrary"><segment><source>Global library</source><target state="translated">全局技能库</target></segment></unit>
     <unit id="AiAgentSkillBuiltin"><segment><source>Built-in</source><target state="translated">内置</target></segment></unit>
     <unit id="AiAgentSkillPlugin"><segment><source>Plugin</source><target state="translated">插件</target></segment></unit>
     <unit id="AiAgentRisk"><segment><source>AIAgent shares context, skills and memory with the selected provider. Bash can modify files. Discovering MCP tools can start processes or connect to services.</source><target state="translated">AIAgent 会将上下文、技能和记忆发送给所选供应商。Bash 可修改文件，发现 MCP 工具可能启动进程或连接外部服务。</target></segment></unit>

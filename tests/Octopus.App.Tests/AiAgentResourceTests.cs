@@ -95,6 +95,10 @@ public sealed class AiAgentResourceTests : IDisposable
         picker.OpenSlashCommands("review");
         var row = Assert.Single(picker.DisplayRows, r => r.Source?.SkillName == skill.Id);
         Assert.Null(row.Source?.PluginSlashCommandId);
+        Assert.Equal(skill.Id, picker.SelectedDisplayRow?.Source?.SkillName);
+        Assert.False(string.IsNullOrWhiteSpace(row.BadgeText));
+        Assert.Equal([AwMentionCategory.Skills, AwMentionCategory.Commands], picker.DisplayRows.Where(r => r.IsSectionHeader).Select(r => r.Category));
+        Assert.Equal(2, picker.FilteredRows.Count);
         Assert.Contains(picker.DisplayRows, r => r.Source is { PluginSlashCommandId: "review", SkillName: null });
         picker.OpenMention("review");
         Assert.Contains(picker.DisplayRows, r => r.Category == AwMentionCategory.Skills && r.Source?.SkillName == skill.Id);

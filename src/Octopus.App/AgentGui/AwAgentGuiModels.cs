@@ -3027,6 +3027,10 @@ public sealed partial class AwMentionPickerState : ObservableObject
             var q = Query.Trim();
             if (Mode == AwMentionPickerMode.SlashCommand)
             {
+                if (AiAgentSkills is not null)
+                {
+                    return BuildSlashCommandDisplayRows(q).Select(static row => row.Source).OfType<AwMentionRow>().ToList();
+                }
                 var slashRows = GetBuiltInSlashCommandRows()
                     .Where(r => MatchesQuery(r, q))
                     .ToList();
@@ -3232,7 +3236,7 @@ public sealed partial class AwMentionPickerState : ObservableObject
             rows.Add(new AwMentionDisplayRow(
                 Key: "builtin:" + item.Id,
                 Kind: AwMentionDisplayRowKind.Suggestion,
-                Category: AwMentionCategory.Commands,
+                Category: item.Category,
                 Title: item.Title,
                 Subtitle: item.Subtitle,
                 BadgeText: item.BadgeText,
@@ -3279,7 +3283,22 @@ public sealed partial class AwMentionPickerState : ObservableObject
             }
         }
 
-        return rows;
+        if (AiAgentSkills is null || !rows.Any(static row => row.Category == AwMentionCategory.Skills)) return rows;
+
+        // The same slash name can be both a skill and a plugin action. Keep their original IDs when grouping.
+        var grouped = new List<AwMentionDisplayRow>(rows.Count + 2);
+        foreach (var group in rows.GroupBy(static row => row.Category).OrderByDescending(static group => group.Key == AwMentionCategory.Skills))
+        {
+            grouped.Add(new AwMentionDisplayRow(
+                Key: "section:slash:" + group.Key,
+                Kind: AwMentionDisplayRowKind.SectionHeader,
+                Category: group.Key,
+                Title: CategoryLabel(group.Key),
+                CountText: group.Count().ToString(CultureInfo.InvariantCulture),
+                IsFirstSection: grouped.Count == 0));
+            grouped.AddRange(group);
+        }
+        return grouped;
     }
 
     private Dictionary<AwMentionCategory, List<AwMentionRow>> BucketMentionItems(string query)
@@ -3312,7 +3331,7 @@ public sealed partial class AwMentionPickerState : ObservableObject
         {
             foreach (var row in skills)
             {
-                if (MatchesQuery(row, query)) buckets[AwMentionCategory.Skills].Add(row with { Category = AwMentionCategory.Skills });
+                if (MatchesQuery(row, query)) buckets[AwMentionCategory.Skills].Add(row);
             }
         }
 
@@ -5407,8 +5426,8 @@ public sealed partial class AwComposerState : ObservableObject
         ContextSourceDetails = string.Join(Environment.NewLine, new[] { AppLangResources.Get(AppLangResourceKind.AiAgentSources), ContextSources }
             .Concat(snapshot.Notices));
         MentionPicker.SetAiAgentSkills(snapshot.Skills.Select(skill => new AwMentionRow(
-            "skill-" + skill.Id, "/" + skill.Name, "/" + skill.Name, AwMentionCategory.Commands,
-            Subtitle: skill.Description, BadgeText: skill.Source, IsBuiltIn: true, SkillName: skill.Id)).ToList());
+            "skill-" + skill.Id, "/" + skill.Name, "/" + skill.Name, AwMentionCategory.Skills,
+            Subtitle: skill.Description, BadgeText: AiAgentResources.SkillSourceLabel(skill), IsBuiltIn: true, SkillName: skill.Id)).ToList());
         OnPropertyChanged(nameof(Skills));
     }
 

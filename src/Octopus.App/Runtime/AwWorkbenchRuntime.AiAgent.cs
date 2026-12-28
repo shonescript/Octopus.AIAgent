@@ -78,10 +78,20 @@ public sealed partial class AwWorkbenchRuntime
         };
 
         ShowAiAgentServers(state, AiAgentMcpSession.Candidates(project, directory, _settings, team, plugins, binding.McpServers));
-        void Refresh(int revision)
+        void Refresh(int revision, bool previewOnly)
         {
             if (_disposed || controller.IsDisposed) return;
-            var snapshot = resources.Discover(directory);
+            // Reopening history previews only the memory sources. Skill discovery waits for the picker or the next send.
+            AiAgentResourceSnapshot snapshot;
+            if (previewOnly)
+            {
+                var preview = resources.PreviewMemory(directory);
+                snapshot = new(directory, [], preview.Memory) { Notices = preview.Notices };
+            }
+            else
+            {
+                snapshot = resources.Discover(directory);
+            }
             RunOnUi(() =>
             {
                 if (!_disposed && !controller.IsDisposed && revision == Volatile.Read(ref resourceRevision))
@@ -90,14 +100,14 @@ public sealed partial class AwWorkbenchRuntime
                 }
             });
         }
-        void RefreshResources()
+        void RefreshResources(bool previewOnly)
         {
             var revision = Interlocked.Increment(ref resourceRevision);
-            if (IsLiveDesktopPlatform) _ = Task.Run(() => Refresh(revision));
-            else Refresh(revision);
+            if (IsLiveDesktopPlatform) _ = Task.Run(() => Refresh(revision, previewOnly));
+            else Refresh(revision, previewOnly);
         }
-        state.Composer.MentionPicker.RefreshAiAgentResources = RefreshResources;
-        if (item.Launch?.SessionId is null && item.AcpSessionId is null) RefreshResources();
+        state.Composer.MentionPicker.RefreshAiAgentResources = () => RefreshResources(false);
+        RefreshResources(item.Launch?.SessionId is not null || item.AcpSessionId is not null);
     }
 
     internal static void ShowAiAgentServers(AwAgentGuiTabState state, IReadOnlyList<AiAgentMcpServer> servers)

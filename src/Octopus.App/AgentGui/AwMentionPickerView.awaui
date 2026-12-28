@@ -133,7 +133,7 @@
                         var isSelected = rowSelectableIndex == clampedSelected;
                         var capturedRow = row;
                         var rowId = row.Source?.Id ?? row.Key;
-                        if (row.IsSlashCommand)
+                        if (row.IsSlashCommand && row.Category != AwMentionCategory.Skills)
                         {
                             <div @key="@row.Key"
                                  class="@(isSelected ? "aw-mention-row slash selected" : "aw-mention-row slash")"
@@ -451,6 +451,7 @@
         AwMentionCategory.Agents => AwSidebarStyles.BotIcon,
         AwMentionCategory.Devices => ArcIcons.Monitor,
         AwMentionCategory.Plugins => PlugCategoryIcon,
+        AwMentionCategory.Skills => ArcIcons.Sparkles,
         AwMentionCategory.Commands => ArcIcons.Command,
         _ => ArcIcons.AtSign,
     };

@@ -3958,6 +3958,8 @@
     <unit id="AiAgentMemoryFallback"><segment><source>No usable AGENTS.md found. Using CLAUDE.md.</source></segment></unit>
     <unit id="AiAgentSkillUnavailable"><segment><source>The skill or resource is unavailable, changed, or too large. Select it again.</source></segment></unit>
     <unit id="AiAgentSkillShadowed"><segment><source>Same name</source></segment></unit>
+    <unit id="AiAgentSkillProjectLibrary"><segment><source>Project library</source></segment></unit>
+    <unit id="AiAgentSkillGlobalLibrary"><segment><source>Global library</source></segment></unit>
     <unit id="AiAgentSkillBuiltin"><segment><source>Built-in</source></segment></unit>
     <unit id="AiAgentSkillPlugin"><segment><source>Plugin</source></segment></unit>
     <unit id="AiAgentRisk"><segment><source>AIAgent shares context, skills and memory with the selected provider. Bash can modify files. Discovering MCP tools can start processes or connect to services.</source></segment></unit>

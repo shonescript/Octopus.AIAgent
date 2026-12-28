@@ -169,6 +169,42 @@ public sealed class AiAgentIntegrationTests
     }
 
     [Fact]
+    public async Task RoleEditsAndExplicitClearingChangeTheNextRequestAndMissingRolesPreserveTheDraft()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        using var host = await StartAsync(ct);
+        var project = await ProjectAsync(host, ct);
+        var root = AddWorktree(host, project);
+        var id = await ResourcesAsync(root.Path, ct);
+        var roles = Path.Combine(root.Path, ".github", "agents");
+        var writer = Path.Combine(roles, "writer.agent.md");
+        await File.WriteAllTextAsync(Path.Combine(roles, "reader.agent.md"), "READER_INSTRUCTIONS", ct);
+        await using var server = new LocalSseFixture(Reply(true, "one"), Reply(true, "two"), Reply(true, "three"), Reply(true, "four"));
+        var (controller, _) = await OpenAsync(host, server, ProviderProtocol.OpenAIChat, root.Id, ct);
+        var input = new AwComposerSendPayload("check the notes", [], "default", "writer", "m", PermissionModes.Default,
+            0, false, false, Skills: [id]);
+        await controller.SendPromptAsync(input, cancellationToken: ct);
+        Assert.Contains("ROLE_MARKER", Assert.Single(server.Requests).GetRawText());
+        File.Delete(writer);
+        await Assert.ThrowsAsync<InvalidOperationException>(() => controller.SendPromptAsync(input, cancellationToken: ct));
+        Assert.Single(server.Requests);
+        var composer = controller.State.Composer;
+        Assert.Equal(input.Text, composer.InputText);
+        Assert.Equal("writer", composer.SelectedCustomAgentId);
+        Assert.Equal(id, Assert.Single(composer.Skills));
+        await File.WriteAllTextAsync(writer, "REVISED_INSTRUCTIONS", ct);
+        await controller.SendPromptAsync(input, cancellationToken: ct);
+        Assert.DoesNotContain("ROLE_MARKER", server.Requests[1].GetRawText());
+        Assert.Equal(2, server.Requests[1].GetRawText().Split("REVISED_INSTRUCTIONS", StringSplitOptions.None).Length);
+        await controller.SendPromptAsync(input with { CustomAgentId = "reader" }, cancellationToken: ct);
+        Assert.Contains("READER_INSTRUCTIONS", server.Requests[2].GetRawText());
+        Assert.DoesNotContain("REVISED_INSTRUCTIONS", server.Requests[2].GetRawText());
+        await controller.SendPromptAsync(input with { CustomAgentId = null }, cancellationToken: ct);
+        Assert.Null(composer.SelectedCustomAgentId);
+        Assert.DoesNotContain("READER_INSTRUCTIONS", server.Requests[3].GetRawText());
+    }
+
+    [Fact]
     public async Task SuspendedServiceAndRoleChangesSurviveWakeAndHistoryReloadWithoutProbingTheService()
     {
         var ct = TestContext.Current.CancellationToken;

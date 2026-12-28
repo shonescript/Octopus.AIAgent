@@ -58,6 +58,20 @@ public sealed class AiAgentResources(
         return AppLangResources.Format(key, notice.Source);
     }
 
+    internal static string SkillSourceLabel(AgentSkill skill)
+    {
+        var project = skill.Scope == SkillInstallScope.ProjectLocal;
+        var source = skill.Origin switch
+        {
+            AgentSkillOrigin.Builtin => AppLangResources.Get(AppLangResourceKind.AiAgentSkillBuiltin),
+            AgentSkillOrigin.Plugin => AppLangResources.Get(AppLangResourceKind.AiAgentSkillPlugin) + " · " + skill.Source["plugin/".Length..],
+            AgentSkillOrigin.Library => AppLangResources.Get(project
+                ? AppLangResourceKind.AiAgentSkillProjectLibrary : AppLangResourceKind.AiAgentSkillGlobalLibrary),
+            _ => AppLangResources.Get(project ? AppLangResourceKind.AiAgentMcpSourceProject : AppLangResourceKind.AiAgentMcpSourceUser),
+        };
+        return skill.IsDefault ? source : source + " · " + AppLangResources.Get(AppLangResourceKind.AiAgentSkillShadowed);
+    }
+
     public IReadOnlyList<AgentSkill> DiscoverSkills(string? projectRoot) =>
         DiscoverSkills(projectRoot, customizations, settings, library, plugins, pluginState);
 

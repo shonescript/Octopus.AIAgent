@@ -65,7 +65,7 @@ public sealed partial class AwAcpSessionController
             }
             if (role is null)
             {
-                throw new InvalidDataException(AppLangResources.Format(AppLangResourceKind.AgentGuiCustomAgentUnreadable, roleId));
+                throw new InvalidOperationException(AppLangResources.Format(AppLangResourceKind.AgentGuiCustomAgentUnreadable, roleId));
             }
         }
 
