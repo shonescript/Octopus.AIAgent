@@ -1,11 +1,14 @@
 <Project Sdk="Microsoft.NET.Sdk">
     <ItemGroup>
         <PackageReference Remove="Microsoft.Extensions.DependencyInjection" />
+        <PackageReference Include="LibGit2Sharp" />
         <PackageReference Include="Microsoft.Agents.AI" />
         <PackageReference Include="Microsoft.Extensions.AI" />
         <PackageReference Include="Microsoft.Extensions.AI.OpenAI" />
     </ItemGroup>
     <ItemGroup>
+        <InternalsVisibleTo Include="Octopus.FreeHand.Tests" />
+        <ProjectReference Include="../Octopus.FileSystem/Octopus.FileSystem.csproj" />
         <ProjectReference Include="../Octopus.Platform/Octopus.Platform.csproj" />
     </ItemGroup>
 </Project>

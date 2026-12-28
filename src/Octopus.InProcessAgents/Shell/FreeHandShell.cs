@@ -18,7 +18,6 @@ public interface IFreeHandShell
 public sealed class FreeHandShell(TimeProvider? timeProvider = null) : IFreeHandShell
 {
     internal const int OutputLimit = 40_000;
-    private const string TruncationMarker = "\n…\n";
 
     // Inheriting only these variables also excludes provider credentials, shell functions and startup hooks.
     private static readonly string[] InheritedVariables =
@@ -59,6 +58,12 @@ public sealed class FreeHandShell(TimeProvider? timeProvider = null) : IFreeHand
             throw new ArgumentException("Invalid Bash request.", nameof(request));
         }
 
+        // Commit to one executor while the caller still holds the approval lock. Never retry a failed command.
+        if (writeOutput is null && ShellBuiltins.TryPlan(request.Command, workingDirectory) is { } plan && File.Exists(executable))
+        {
+            return ShellBuiltins.RunAsync(plan, workingDirectory, request.TimeoutSeconds, _timeProvider, cancellationToken);
+        }
+
         var info = new ProcessStartInfo(executable)
         {
             WorkingDirectory = workingDirectory,
@@ -93,7 +98,7 @@ public sealed class FreeHandShell(TimeProvider? timeProvider = null) : IFreeHand
         using var stop = CancellationTokenSource.CreateLinkedTokenSource(timeout.Token, cancellationToken);
         await Task.CompletedTask.ConfigureAwait(ConfigureAwaitOptions.ForceYielding);
         owned.CloseStandardInput();
-        var output = new StringBuilder();
+        var output = new ShellOutputBuffer();
         var truncated = false;
         async Task DrainAsync(Stream stream, CancellationToken token)
         {
@@ -110,10 +115,7 @@ public sealed class FreeHandShell(TimeProvider? timeProvider = null) : IFreeHand
                             writeOutput(buffer.AsMemory(0, count));
                             continue;
                         }
-                        output.Append(buffer, 0, count);
-                        if (output.Length <= OutputLimit) continue;
-                        output.Remove(OutputLimit / 2, output.Length - OutputLimit);
-                        truncated = true;
+                        output.Append(buffer.AsSpan(0, count));
                     }
                 }
             }
@@ -152,15 +154,6 @@ public sealed class FreeHandShell(TimeProvider? timeProvider = null) : IFreeHand
             }
         }
         cancellationToken.ThrowIfCancellationRequested();
-        var exitCode = timedOut ? null : owned.ExitCode;
-        var status = timedOut ? BashStatus.TimedOut : exitCode == 0 ? BashStatus.Completed : BashStatus.Failed;
-        lock (output)
-        {
-            if (truncated && output.Length == OutputLimit)
-            {
-                output.Remove(OutputLimit / 2, TruncationMarker.Length).Insert(OutputLimit / 2, TruncationMarker);
-            }
-            return new(status, exitCode, output.ToString().TrimEnd('\r', '\n'), truncated);
-        }
+        lock (output) return output.Result(owned.ExitCode, timedOut, truncated);
     }
 }
