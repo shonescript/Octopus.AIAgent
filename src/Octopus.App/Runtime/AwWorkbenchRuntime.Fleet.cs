@@ -674,6 +674,7 @@ public sealed partial class AwWorkbenchRuntime : IFleetHost
         ArgumentNullException.ThrowIfNull(task);
         if (_agentSessions.TryGetValue(task.Id, out var controller))
         {
+            if (controller.FreeHand is not null) return [];
             return
             [
                 .. controller.Bridge.PendingApprovals.Where(static a => !a.IsResolved).Select(static a => new FleetApproval(
@@ -724,6 +725,7 @@ public sealed partial class AwWorkbenchRuntime : IFleetHost
         ArgumentNullException.ThrowIfNull(approval);
         if (_agentSessions.TryGetValue(task.Id, out var controller))
         {
+            if (controller.FreeHand is not null) return AppLangResources.Get(AppLangResourceKind.FreeHandUnsupported);
             _ = allow ? controller.Bridge.TryApprove(approval.Id) : controller.Bridge.TryReject(approval.Id);
             return null;
         }

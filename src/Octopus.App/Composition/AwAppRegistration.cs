@@ -35,6 +35,7 @@ using Octopus.Core.Agents;
 using Octopus.Core.Projects;
 using Octopus.Core.Updates;
 using Octopus.FileSystem;
+using Octopus.FreeHand.Shell;
 using Octopus.Git;
 using Octopus.Platform;
 using Octopus.Plugins;
@@ -189,8 +190,10 @@ internal static class AwAppRegistration
         services.TryAddSingleton(static sp => new DesktopAgentCatalog(sp.GetRequiredService<IAgentCatalog>()));
         services.TryAddSingleton(static sp => new FreeHandBackendResolver(
             sp.GetRequiredService<DesktopAgentCatalog>(), sp.GetRequiredService<IModelProviderService>(), sp.GetService<ITeamConfigService>()));
+        services.TryAddSingleton<IFreeHandShell>(static _ => new FreeHandShell());
         services.TryAddSingleton(static sp => new FreeHandSessionFactory(
-            sp.GetRequiredService<IProjectService>(), sp.GetRequiredService<FreeHandBackendResolver>(), sp.GetRequiredService<IAppPaths>()));
+            sp.GetRequiredService<IProjectService>(), sp.GetRequiredService<FreeHandBackendResolver>(), sp.GetRequiredService<IAppPaths>(),
+            sp.GetService<IBashLocator>(), sp.GetRequiredService<IFreeHandShell>()));
         services.TryAddSingleton(static sp => new AwAcpAgentTransportFactory(
             sp.GetRequiredService<IAgentCatalog>(),
             sp.GetRequiredService<IAgentScanner>(),

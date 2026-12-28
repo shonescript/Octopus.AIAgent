@@ -8,6 +8,7 @@ using Octopus.Acp.Client;
 using Octopus.Acp.Protocol;
 using Octopus.Agents.Sessions;
 using Octopus.App.Activity;
+using Octopus.App.AgentGui.FreeHand;
 using Octopus.App.Common.Icons;
 using Octopus.App.Localization;
 using Octopus.App.Platform;
@@ -18,6 +19,17 @@ using StreamMark.AwAUI;
 using StreamMark.AwAUI.Extensions;
 
 namespace Octopus.App.AgentGui.Live;
+
+internal enum FreeHandDecisionSource
+{
+    User,
+    Full,
+    Plugin,
+    Timeout,
+    Cancelled,
+}
+
+internal sealed record FreeHandCardDecision(string? OptionId, FreeHandDecisionSource Source);
 
 /// <summary>Tracks how the current timeline messages were populated so late ACP replays never duplicate or wipe history.</summary>
 public enum AwTimelineHydrationSource
@@ -145,7 +157,7 @@ public sealed class AwAgentTurnBridge : IDisposable
     {
         public required AwApprovalCardState Card { get; init; }
 
-        public required Action<string, bool> CancelAction { get; init; }
+        public required Action<string, bool, bool> CancelAction { get; init; }
     }
 
     public const int MaxToolOutputChars = 64 * 1024;
@@ -515,7 +527,9 @@ public sealed class AwAgentTurnBridge : IDisposable
     /// Closes the <c>session/load</c> replay buffer window and materializes all buffered replay events into
     /// <see cref="AwAgentGuiTabState.Messages"/> in a single UI batch unless <paramref name="discard"/> is true.
     /// </summary>
-    public void FinishHistoryReplay(long generation, bool discard = false)
+    public void FinishHistoryReplay(long generation, bool discard = false) => FinishHistoryReplay(generation, discard, null);
+
+    internal void FinishHistoryReplay(long generation, bool discard, FreeHandReplay? replay)
     {
         List<AcpRuntimeEvent>? events = null;
         var replaceExisting = false;
@@ -547,9 +561,14 @@ public sealed class AwAgentTurnBridge : IDisposable
             events,
             _state.AgentId,
             _state.AgentName,
-            _latestSessionCursorId);
+            _latestSessionCursorId,
+            replay);
 
-        RunOnUiSync(() => CommitReplayMaterializationOnUi(materialization, replaceExisting));
+        RunOnUiSync(() =>
+        {
+            CommitReplayMaterializationOnUi(materialization, replaceExisting);
+            if (replay is not null) ApplyTokenUsageOnUi(replay.Usage);
+        });
     }
 
     /// <summary>Clears the conversation timeline and header diff telemetry (used when loading a different history session).</summary>
@@ -1842,40 +1861,11 @@ public sealed class AwAgentTurnBridge : IDisposable
             || string.Equals(request.ToolCall.Name, "ExitPlanMode", StringComparison.OrdinalIgnoreCase)
             || string.Equals(request.ToolCall.WorkflowAction, "exit_plan", StringComparison.OrdinalIgnoreCase);
 
-        var toolLabel = !string.IsNullOrWhiteSpace(request.ToolCall.Name)
-            ? request.ToolCall.Name
-            : (!string.IsNullOrWhiteSpace(request.ToolCall.Title) ? request.ToolCall.Title : request.ToolCall.ToolCallId);
+        var toolLabel = PermissionToolLabel(request.ToolCall);
+        var (denied, warning) = await EvaluatePermissionMiddlewareAsync(request, isPlan, cancellationToken).ConfigureAwait(false);
+        if (denied) return SelectRejectOptionId(request.Options);
 
-        var requireManualApproval = isPlan || request.RequireManualApproval || !string.IsNullOrWhiteSpace(request.WarningMessage);
-        var middlewareWarning = request.WarningMessage;
-        if (!isPlan && EvaluateToolMiddlewareBeforeAsync is { } evaluateBefore)
-        {
-            var verdict = await evaluateBefore(request.ToolCall, cancellationToken).ConfigureAwait(false);
-            if (verdict.IsDeny)
-            {
-                var rejectId = SelectRejectOptionId(request.Options);
-                var pluginName = verdict.PluginName ?? "Plugin";
-                var detail = string.IsNullOrWhiteSpace(verdict.Reason) ? string.Empty : $" ({verdict.Reason})";
-                RunOnUiSync(() => _state.AppendDiagnosticLine(
-                    $"Permission explicitly denied by plugin '{pluginName}' for '{toolLabel}'{detail}."));
-                return rejectId;
-            }
-
-            if (verdict.IsAsk)
-            {
-                requireManualApproval = true;
-                var reasonText = !string.IsNullOrWhiteSpace(verdict.Reason)
-                    ? $"{verdict.PluginName ?? "Plugin"}: {verdict.Reason}"
-                    : (AppLangResources.CurrentLanguage.StartsWith("zh", StringComparison.OrdinalIgnoreCase)
-                        ? $"插件「{verdict.PluginName ?? "Plugin"}」要求手动确认此工具调用。"
-                        : $"Plugin \"{verdict.PluginName ?? "Plugin"}\" requires confirmation for this tool call.");
-                middlewareWarning = string.IsNullOrWhiteSpace(middlewareWarning)
-                    ? reasonText
-                    : $"{middlewareWarning}\n{reasonText}";
-            }
-        }
-
-        if (!requireManualApproval)
+        if (!isPlan && !request.RequireManualApproval && string.IsNullOrWhiteSpace(warning))
         {
             if (AutoApproveToolCall?.Invoke(request.ToolCall) == true
                 && SelectAllowOptionId(request.Options) is { Length: > 0 } autoAllowOption)
@@ -1902,8 +1892,77 @@ public sealed class AwAgentTurnBridge : IDisposable
             }
         }
 
+        var decision = await ShowPermissionCardAsync(request, isPlan, warning, isFreeHand: false, cancellationToken).ConfigureAwait(false);
+        return decision.OptionId;
+    }
+
+    internal async Task<FreeHandCardDecision> HandleFreeHandPermissionAsync(
+        AcpPermissionRequest request, bool fullAccess, CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(request);
+        // Only the caller's immutable mode snapshot applies here. Bash never inherits first-party MCP exemptions.
+        if (_disposed || cancellationToken.IsCancellationRequested || string.IsNullOrWhiteSpace(request.RequestId)
+            || request.Options.Count != 2
+            || request.Options.FirstOrDefault(static o => o.Kind == "allow_once")?.OptionId is not { Length: > 0 } allow
+            || request.Options.FirstOrDefault(static o => o.Kind == "reject_once")?.OptionId is not { Length: > 0 } reject
+            || allow == reject)
+        {
+            return new(null, FreeHandDecisionSource.Cancelled);
+        }
+
+        try
+        {
+            var (denied, warning) = await EvaluatePermissionMiddlewareAsync(request, isPlan: false, cancellationToken).ConfigureAwait(false);
+            if (_disposed || cancellationToken.IsCancellationRequested) return new(null, FreeHandDecisionSource.Cancelled);
+            if (denied) return new(reject, FreeHandDecisionSource.Plugin);
+            if (fullAccess && !request.RequireManualApproval && string.IsNullOrWhiteSpace(warning))
+            {
+                return new(allow, FreeHandDecisionSource.Full);
+            }
+
+            return await ShowPermissionCardAsync(request, isPlan: false, warning, isFreeHand: true, cancellationToken).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            return new(null, FreeHandDecisionSource.Cancelled);
+        }
+    }
+
+    private static string PermissionToolLabel(AcpToolCallUpdate tool) =>
+        !string.IsNullOrWhiteSpace(tool.Name) ? tool.Name : !string.IsNullOrWhiteSpace(tool.Title) ? tool.Title : tool.ToolCallId;
+
+    private async Task<(bool Denied, string? Warning)> EvaluatePermissionMiddlewareAsync(
+        AcpPermissionRequest request, bool isPlan, CancellationToken cancellationToken)
+    {
+        if (isPlan || EvaluateToolMiddlewareBeforeAsync is not { } evaluateBefore) return (false, request.WarningMessage);
+
+        var verdict = await evaluateBefore(request.ToolCall, cancellationToken).ConfigureAwait(false);
+        if (verdict.IsDeny)
+        {
+            var pluginName = verdict.PluginName ?? "Plugin";
+            var toolLabel = PermissionToolLabel(request.ToolCall);
+            var detail = string.IsNullOrWhiteSpace(verdict.Reason) ? string.Empty : $" ({verdict.Reason})";
+            RunOnUiSync(() => _state.AppendDiagnosticLine(
+                $"Permission explicitly denied by plugin '{pluginName}' for '{toolLabel}'{detail}."));
+            return (true, null);
+        }
+
+        if (!verdict.IsAsk) return (false, request.WarningMessage);
+
+        var reasonText = !string.IsNullOrWhiteSpace(verdict.Reason)
+            ? $"{verdict.PluginName ?? "Plugin"}: {verdict.Reason}"
+            : (AppLangResources.CurrentLanguage.StartsWith("zh", StringComparison.OrdinalIgnoreCase)
+                ? $"插件「{verdict.PluginName ?? "Plugin"}」要求手动确认此工具调用。"
+                : $"Plugin \"{verdict.PluginName ?? "Plugin"}\" requires confirmation for this tool call.");
+        return (false, string.IsNullOrWhiteSpace(request.WarningMessage) ? reasonText : $"{request.WarningMessage}\n{reasonText}");
+    }
+
+    private async Task<FreeHandCardDecision> ShowPermissionCardAsync(
+        AcpPermissionRequest request, bool isPlan, string? middlewareWarning, bool isFreeHand, CancellationToken cancellationToken)
+    {
+        var toolLabel = PermissionToolLabel(request.ToolCall);
         var cardId = string.IsNullOrWhiteSpace(request.RequestId) ? NextId("approval") : request.RequestId;
-        var tcs = new TaskCompletionSource<string?>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var tcs = new TaskCompletionSource<FreeHandCardDecision>(TaskCreationOptions.RunContinuationsAsynchronously);
 
         var card = new AwApprovalCardState
         {
@@ -1917,7 +1976,25 @@ public sealed class AwAgentTurnBridge : IDisposable
             ToolName = request.ToolCall.Name ?? request.ToolCall.Title ?? string.Empty,
             ToolArguments = BuildToolArgumentsPreview(request.ToolCall),
             SupportsApproveAlways = !isPlan && request.Options.Any(static o => o.Kind == "allow_always"),
+            HasExplicitRejectOption = isFreeHand,
         };
+
+        bool TryResolve(string? optionId, string resolution, string? diagnostic = null)
+        {
+            // A click, timeout and disconnect can race. Only the owner of this exact pending entry may resolve it.
+            if (!_pendingApprovals.TryGetValue(cardId, out var pending)
+                || pending.Card != card || !_pendingApprovals.TryRemove(new(cardId, pending)))
+            {
+                return false;
+            }
+
+            if (diagnostic is not null) _state.AppendDiagnosticLine(diagnostic);
+            CompleteApprovalCard(card, resolution);
+            NotifyPostApprovalActivityOnUi();
+            tcs.TrySetResult(new(optionId, FreeHandDecisionSource.User));
+            if (!isPlan) _ = DismissResolvedPermissionCardAsync(cardId);
+            return true;
+        }
 
         if (isPlan)
         {
@@ -1943,92 +2020,47 @@ public sealed class AwAgentTurnBridge : IDisposable
                 card.ActionOptions.Add(new AwApprovalActionOption(opt.OptionId, label, variant));
             }
 
-            card.OnSelectActionOption = (c, optionId) =>
+            card.OnSelectActionOption = (_, optionId) =>
             {
                 var picked = request.Options.FirstOrDefault(o => string.Equals(o.OptionId, optionId, StringComparison.Ordinal));
+                if (isFreeHand && picked is null) return;
                 var resolution = picked is not null && !string.IsNullOrWhiteSpace(picked.Name)
                     ? picked.Name
                     : AppLangResources.Get(AppLangResourceKind.AgentGuiToolDone);
-                if (AcpPermissionCoordinator.IsRejectOption(request.Options, optionId))
-                {
-                    _state.AppendDiagnosticLine(
-                        $"Permission explicitly denied by user for '{toolLabel}' (selected '{optionId}').");
-                }
-                CompleteApprovalCard(c, resolution);
-                _pendingApprovals.TryRemove(cardId, out _);
-                NotifyPostApprovalActivityOnUi();
-                tcs.TrySetResult(optionId);
-                _ = DismissResolvedPermissionCardAsync(cardId);
+                var diagnostic = AcpPermissionCoordinator.IsRejectOption(request.Options, optionId)
+                    ? $"Permission explicitly denied by user for '{toolLabel}' (selected '{optionId}')."
+                    : null;
+                TryResolve(optionId, resolution, diagnostic);
             };
         }
 
-        card.OnApprove = c =>
+        card.OnApprove = _ => TryResolve(SelectAllowOptionId(request.Options), AppLangResources.Get(AppLangResourceKind.AgentGuiToolDone));
+        if (!isFreeHand)
         {
-            var allowId = SelectAllowOptionId(request.Options);
-            CompleteApprovalCard(c, AppLangResources.Get(AppLangResourceKind.AgentGuiToolDone));
-            _pendingApprovals.TryRemove(cardId, out _);
-            NotifyPostApprovalActivityOnUi();
-            tcs.TrySetResult(allowId);
-            if (!isPlan)
-            {
-                _ = DismissResolvedPermissionCardAsync(cardId);
-            }
-        };
+            card.OnApproveAlways = _ => TryResolve(SelectAllowAlwaysOptionId(request.Options),
+                AppLangResources.CurrentLanguage.StartsWith("zh", StringComparison.OrdinalIgnoreCase) ? "始终允许" : "Allow always");
+        }
 
-        card.OnApproveAlways = c =>
-        {
-            var allowAlwaysId = SelectAllowAlwaysOptionId(request.Options);
-            var label = AppLangResources.CurrentLanguage.StartsWith("zh", StringComparison.OrdinalIgnoreCase)
-                ? "始终允许"
-                : "Allow always";
-            CompleteApprovalCard(c, label);
-            _pendingApprovals.TryRemove(cardId, out _);
-            NotifyPostApprovalActivityOnUi();
-            tcs.TrySetResult(allowAlwaysId);
-            if (!isPlan)
-            {
-                _ = DismissResolvedPermissionCardAsync(cardId);
-            }
-        };
-
-        card.OnReject = c =>
-        {
-            var rejectId = SelectRejectOptionId(request.Options);
-            _state.AppendDiagnosticLine(
-                $"Permission explicitly denied by user for '{toolLabel}'.");
-            CompleteApprovalCard(c, AppLangResources.Get(AppLangResourceKind.AgentGuiPermissionCancel));
-            _pendingApprovals.TryRemove(cardId, out _);
-            NotifyPostApprovalActivityOnUi();
-            tcs.TrySetResult(rejectId);
-            if (!isPlan)
-            {
-                _ = DismissResolvedPermissionCardAsync(cardId);
-            }
-        };
+        card.OnReject = _ => TryResolve(SelectRejectOptionId(request.Options), AppLangResources.Get(AppLangResourceKind.AgentGuiPermissionCancel),
+            $"Permission explicitly denied by user for '{toolLabel}'.");
 
         if (isPlan)
         {
-            card.OnRequestRevisions = (c, feedback) =>
+            card.OnRequestRevisions = (_, feedback) =>
             {
                 var trimmed = feedback?.Trim() ?? string.Empty;
-                var rejectId = SelectRejectOptionId(request.Options);
-                CompleteApprovalCard(
-                    c,
-                    string.IsNullOrWhiteSpace(trimmed)
-                        ? AppLangResources.Get(AppLangResourceKind.AgentGuiPlanReviseToggle)
-                        : trimmed);
-                _pendingApprovals.TryRemove(cardId, out _);
-                NotifyPostApprovalActivityOnUi();
-                tcs.TrySetResult(rejectId);
-                if (!string.IsNullOrWhiteSpace(trimmed))
+                var label = string.IsNullOrWhiteSpace(trimmed) ? AppLangResources.Get(AppLangResourceKind.AgentGuiPlanReviseToggle) : trimmed;
+                if (TryResolve(SelectRejectOptionId(request.Options), label) && !string.IsNullOrWhiteSpace(trimmed))
                 {
                     OnPlanRevisionFeedback?.Invoke(trimmed);
                 }
             };
         }
 
-        var chosen = await RunApprovalCardAsync(card, tcs, fallbackOnCancelOrTimeout: null, cancellationToken).ConfigureAwait(false);
-        if (string.IsNullOrEmpty(chosen))
+        var chosen = await RunApprovalCardAsync(card, tcs,
+            static timeout => new(null, timeout ? FreeHandDecisionSource.Timeout : FreeHandDecisionSource.Cancelled),
+            cancellationToken).ConfigureAwait(false);
+        if (string.IsNullOrEmpty(chosen.OptionId) && !_disposed)
         {
             RunOnUiSync(() => _state.AppendDiagnosticLine(
                 $"Permission request for '{toolLabel}' cancelled without a user selection."));
@@ -2164,7 +2196,7 @@ public sealed class AwAgentTurnBridge : IDisposable
         return await RunApprovalCardAsync(
             card,
             tcs,
-            fallbackOnCancelOrTimeout: new AcpFormElicitationResponse(AcpElicitationAction.Cancel),
+            fallbackOnCancelOrTimeout: static _ => new AcpFormElicitationResponse(AcpElicitationAction.Cancel),
             cancellationToken).ConfigureAwait(false);
     }
 
@@ -2226,7 +2258,7 @@ public sealed class AwAgentTurnBridge : IDisposable
             return await RunApprovalCardAsync(
                 card,
                 tcs,
-                fallbackOnCancelOrTimeout: AcpElicitationAction.Cancel,
+                fallbackOnCancelOrTimeout: static _ => AcpElicitationAction.Cancel,
                 cancellationToken).ConfigureAwait(false);
         }
         finally
@@ -2253,7 +2285,8 @@ public sealed class AwAgentTurnBridge : IDisposable
     /// <summary>Programmatically approves a pending approval card with "Always Allow" by id (or the first pending card when null).</summary>
     public bool TryApproveAlways(string? cardId = null)
     {
-        if (!TryFindPendingCard(cardId, out var card))
+        if (!TryFindPendingCard(cardId, out var card)
+            || card is { Kind: AwApprovalKind.ToolPermission, SupportsApproveAlways: false, OnApproveAlways: null })
         {
             return false;
         }
@@ -2350,7 +2383,7 @@ public sealed class AwAgentTurnBridge : IDisposable
         {
             if (_pendingApprovals.TryRemove(key, out var entry))
             {
-                entry.CancelAction(label, nonBlockingUi);
+                entry.CancelAction(label, nonBlockingUi, false);
             }
         }
     }
@@ -2405,15 +2438,15 @@ public sealed class AwAgentTurnBridge : IDisposable
     private async Task<TResult> RunApprovalCardAsync<TResult>(
         AwApprovalCardState card,
         TaskCompletionSource<TResult> tcs,
-        TResult fallbackOnCancelOrTimeout,
+        Func<bool, TResult> fallbackOnCancelOrTimeout,
         CancellationToken cancellationToken)
     {
-        _pendingApprovals[card.Id] = new PendingApprovalEntry
+        var pending = new PendingApprovalEntry
         {
             Card = card,
-            CancelAction = (label, nonBlockingUi) =>
+            CancelAction = (label, nonBlockingUi, timedOut) =>
             {
-                tcs.TrySetResult(fallbackOnCancelOrTimeout);
+                tcs.TrySetResult(fallbackOnCancelOrTimeout(timedOut));
                 if (nonBlockingUi)
                 {
                     PostOnUi(() => CompleteApprovalCard(card, label));
@@ -2425,10 +2458,13 @@ public sealed class AwAgentTurnBridge : IDisposable
             },
         };
 
+        if (!_pendingApprovals.TryAdd(card.Id, pending)) return fallbackOnCancelOrTimeout(false);
+        if (_disposed && _pendingApprovals.TryRemove(new(card.Id, pending))) return fallbackOnCancelOrTimeout(false);
+
         // Enqueue as a FIFO barrier so all preceding streaming text/tool calls materialize above the card.
         EnqueueBarrierAction(() =>
         {
-            if (_disposed)
+            if (_disposed || !_pendingApprovals.TryGetValue(card.Id, out var current) || current != pending)
             {
                 return;
             }
@@ -2458,13 +2494,9 @@ public sealed class AwAgentTurnBridge : IDisposable
                 ? $"{AppLangResources.Get(AppLangResourceKind.AgentGuiPermissionCancel)} (timeout)"
                 : AppLangResources.Get(AppLangResourceKind.AgentGuiPermissionCancel);
 
-            if (_pendingApprovals.TryRemove(card.Id, out var entry))
+            if (_pendingApprovals.TryRemove(new(card.Id, pending)))
             {
-                entry.CancelAction(label, true);
-            }
-            else
-            {
-                tcs.TrySetResult(fallbackOnCancelOrTimeout);
+                pending.CancelAction(label, true, timedOut);
             }
         });
 
@@ -3448,6 +3480,8 @@ public sealed class AwAgentTurnBridge : IDisposable
     private void HandleToolCallEventOnUi(AcpToolCallEvent toolEvt)
     {
         var update = toolEvt.Update;
+        // FreeHand presents a separate approval card. Its pending request has not started a process yet.
+        if (_state.Composer.IsFreeHand && update.Status == "pending") return;
         var suppressOrphanTurn = !toolEvt.IsReplay
             && !HasActiveRootTurnOnUi()
             && _activeAssistantItem is null
@@ -3533,7 +3567,7 @@ public sealed class AwAgentTurnBridge : IDisposable
             if (!isReplay)
             {
                 SealActiveMarkdownSegmentOnUi(assistant);
-                _toolStartTimestamps[stepId] = _timeProvider.GetTimestamp();
+                if (step.IsRunning) _toolStartTimestamps[stepId] = _timeProvider.GetTimestamp();
                 if (OnToolCalled is { } onToolCalledNew)
                 {
                     var notifiedToolName = !string.IsNullOrWhiteSpace(update.Name)
@@ -3602,7 +3636,7 @@ public sealed class AwAgentTurnBridge : IDisposable
                     }
                 }
 
-                if (wasRunning && !step.IsRunning && OnToolMiddlewareAfter is { } afterHook)
+                if (!isReplay && wasRunning && !step.IsRunning && OnToolMiddlewareAfter is { } afterHook)
                 {
                     var toolName = !string.IsNullOrWhiteSpace(update.Name)
                         ? update.Name
@@ -3986,7 +4020,8 @@ public sealed class AwAgentTurnBridge : IDisposable
         List<AcpRuntimeEvent> events,
         string agentId,
         string agentName,
-        string? initialCursorId)
+        string? initialCursorId,
+        FreeHandReplay? replay)
     {
         var built = new List<AwTimelineMessageItem>();
         var impactedDiffs = new List<HydratedImpactedDiff>();
@@ -4010,6 +4045,7 @@ public sealed class AwAgentTurnBridge : IDisposable
         string? replayDeltaMessageId = null;
         string? replayDeltaSessionId = null;
         var defaultTimestamp = FormatTimestamp();
+        FreeHandReplayPrompt? prompt = null;
 
         void CommitUser()
         {
@@ -4067,6 +4103,7 @@ public sealed class AwAgentTurnBridge : IDisposable
                 Kind = AwTimelineItemKind.Assistant,
                 AgentId = agentId,
                 AuthorName = agentName,
+                TimestampUtc = prompt?.Timestamp,
                 TimestampText = defaultTimestamp,
                 IsStreaming = false,
             };
@@ -4369,15 +4406,28 @@ public sealed class AwAgentTurnBridge : IDisposable
                     {
                         CommitUser();
                         currentUserMsgId = user.MessageId;
+                        if (replay is not null && user.MessageId is { } id && replay.Prompts.TryGetValue(id, out prompt))
+                        {
+                            defaultTimestamp = FormatTimestamp(prompt.Timestamp);
+                        }
                         currentUser = new AwTimelineMessageItem
                         {
                             Id = NextId("msg-user"),
                             Kind = AwTimelineItemKind.User,
                             AuthorName = "You",
                             Text = user.Text,
+                            TimestampUtc = prompt?.Timestamp,
                             TimestampText = defaultTimestamp,
                             BeforeTurnCursorId = latestCursorId,
                         };
+                        if (prompt is not null)
+                        {
+                            foreach (var path in prompt.Paths)
+                            {
+                                if (string.IsNullOrWhiteSpace(path)) continue;
+                                currentUser.Attachments.Add(new(NextId("att-file"), Path.GetFileName(path), path, CanRemove: false));
+                            }
+                        }
                     }
 
                     break;

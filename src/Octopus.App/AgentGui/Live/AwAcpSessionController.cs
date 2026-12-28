@@ -498,7 +498,7 @@ public sealed partial class AwAcpSessionController : ICollabSessionBridge, IAsyn
             return false;
         }
 
-        if (IsBusy || Bridge.IsTurnActive)
+        if (IsBusy || Bridge.IsTurnActive || (IsFreeHand && State.Composer.FreeHandReadOnly))
         {
             return false;
         }
@@ -1297,7 +1297,18 @@ public sealed partial class AwAcpSessionController : ICollabSessionBridge, IAsyn
         CancellationToken cancellationToken = default)
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
-        if (IsFreeHand) return [];
+        if (IsFreeHand)
+        {
+            var sessions = new List<AcpSessionInfo>();
+            string? cursor = null;
+            do
+            {
+                var page = await ListFreeHandHistoryPageAsync(cursor, cancellationToken).ConfigureAwait(false);
+                sessions.AddRange(page.Sessions);
+                cursor = page.NextCursor;
+            } while (!string.IsNullOrEmpty(cursor));
+            return sessions;
+        }
 
         var byId = new Dictionary<string, AcpSessionInfo>(StringComparer.Ordinal);
 
@@ -1346,11 +1357,7 @@ public sealed partial class AwAcpSessionController : ICollabSessionBridge, IAsyn
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
         ArgumentException.ThrowIfNullOrWhiteSpace(sessionId);
-        if (IsFreeHand)
-        {
-            RunOnUi(() => State.ErrorBanner = AppLangResources.Get(AppLangResourceKind.FreeHandResumeUnsupported));
-            return false;
-        }
+        if (IsFreeHand) return await LoadFreeHandHistoryAsync(sessionId, cancellationToken).ConfigureAwait(false);
 
         if (IsBusy)
         {
@@ -1722,7 +1729,25 @@ public sealed partial class AwAcpSessionController : ICollabSessionBridge, IAsyn
         var explicitInitialPermissionId = string.IsNullOrWhiteSpace(ConfiguredInitialPermissionId) ? null : ConfiguredInitialPermissionId.Trim();
         if (isFreeHand)
         {
-            explicitInitialPermissionId = NormalizeSessionPermission(explicitInitialPermissionId ?? State.Composer.SelectedPermissionId);
+            RunOnUi(() =>
+            {
+                explicitInitialPermissionId = NormalizeSessionPermission(ConfiguredInitialPermissionId ?? State.Composer.SelectedPermissionId);
+                ConfiguredInitialPermissionId = explicitInitialPermissionId;
+                if (FreeHand is not { } binding) return;
+                binding.Approval.DecideAsync = Bridge.HandleFreeHandPermissionAsync;
+                binding.Approval.SetMode(explicitInitialPermissionId);
+                binding.BashAvailabilityChanged = available => RunOnUi(() => State.Composer.FreeHandBashMissing = !available);
+                binding.ContextDamaged = () => RunOnUi(() => State.Composer.FreeHandReadOnly = true);
+                _syncingComposerFromController = true;
+                try
+                {
+                    State.Composer.SelectPermission(ToUiPermissionId(explicitInitialPermissionId));
+                }
+                finally
+                {
+                    _syncingComposerFromController = false;
+                }
+            });
         }
 
         var launchBackendRef = isFreeHand ? FreeHand?.BackendRef : ConfiguredBackendRef;
@@ -1797,11 +1822,16 @@ public sealed partial class AwAcpSessionController : ICollabSessionBridge, IAsyn
         var fellBackToNew = !string.IsNullOrWhiteSpace(resumeSessionId)
             && string.Equals(started.Kind, "new", StringComparison.OrdinalIgnoreCase);
         LaunchedBackendRef = launchBackendRef;
-        Bridge.FinishHistoryReplay(generation, discard: fellBackToNew);
+        Bridge.FinishHistoryReplay(generation, fellBackToNew, (transport as AwAcpAgentTransport)?.FreeHandSession?.TakeReplay());
         Bridge.ApplySessionStart(started, transport.SourceLabel, transport.ProtocolVersion, transport.Initialized);
         if (isFreeHand)
         {
-            RunOnUi(() => State.AcpProtocolBadgeText = transport.SourceLabel);
+            RunOnUi(() =>
+            {
+                State.AcpProtocolBadgeText = transport.SourceLabel;
+                State.Composer.FreeHandReadOnly = transport is AwAcpAgentTransport { FreeHandSession.ContextDamaged: true };
+                State.Composer.RestoreFreeHandBackup = RestoreFreeHandBackup;
+            });
         }
 
         var confirmedModel = GetTransportReportedModelId(transport, started)
@@ -1826,13 +1856,13 @@ public sealed partial class AwAcpSessionController : ICollabSessionBridge, IAsyn
             preserveCustomModel,
             explicitInitialEffortId,
             explicitInitialFastMode,
-            explicitInitialPermissionId,
+            isFreeHand ? null : explicitInitialPermissionId,
             cancellationToken).ConfigureAwait(false);
 
         ConfiguredInitialModelId = null;
         ConfiguredInitialEffortId = null;
         ConfiguredInitialFastMode = null;
-        if (!string.IsNullOrWhiteSpace(explicitInitialPermissionId))
+        if (!isFreeHand && !string.IsNullOrWhiteSpace(explicitInitialPermissionId))
         {
             // Keep the configured/user-selected permission across reconnects and idle resumes (#443).
             ConfiguredInitialPermissionId = NormalizePermissionMode(explicitInitialPermissionId);
@@ -2653,6 +2683,10 @@ public sealed partial class AwAcpSessionController : ICollabSessionBridge, IAsyn
             await EnsurePendingModelAppliedAsync(cancellationToken).ConfigureAwait(false);
 
             var transport = _transport ?? throw new InvalidOperationException("Session has not been started.");
+            if (transport is AwAcpAgentTransport { FreeHandSession.ContextDamaged: true })
+            {
+                throw new InvalidOperationException(AppLangResources.Get(AppLangResourceKind.FreeHandReadOnly));
+            }
             await ApplyBudgetFallbackModelAsync(budgetModelId, cancellationToken).ConfigureAwait(false);
 
             var visibleText = text;
@@ -3310,10 +3344,11 @@ public sealed partial class AwAcpSessionController : ICollabSessionBridge, IAsyn
         ArgumentException.ThrowIfNullOrWhiteSpace(permissionId);
 
         var normalized = NormalizeSessionPermission(permissionId);
-        ConfiguredInitialPermissionId = normalized;
         var uiPerm = ToUiPermissionId(normalized);
         RunOnUi(() =>
         {
+            FreeHand?.Approval.SetMode(normalized);
+            ConfiguredInitialPermissionId = normalized;
             _syncingComposerFromController = true;
             try
             {
@@ -3971,6 +4006,7 @@ public sealed partial class AwAcpSessionController : ICollabSessionBridge, IAsyn
             if (!string.IsNullOrWhiteSpace(permId))
             {
                 var normalized = NormalizeSessionPermission(permId);
+                FreeHand?.Approval.SetMode(normalized);
                 ConfiguredInitialPermissionId = normalized;
                 PermissionChanged?.Invoke(this, normalized);
                 if (IsConnected)

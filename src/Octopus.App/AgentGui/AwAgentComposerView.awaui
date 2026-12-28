@@ -76,6 +76,19 @@
             </div>
         }
 
+        @if (State.IsFreeHand)
+        {
+            <div data-slot="freehand-permission-notice" style="display: flex; flex-direction: row; align-items: center; gap: 6px; padding: 3px 6px;">
+                <text class="octo-settings-row-desc" style="flex: 1;">@FreeHandNotice</text>
+                @if (State.FreeHandReadOnly)
+                {
+                    <ArcButton Variant="ButtonVariant.Ghost" Size="ControlSize.Small" OnClick="@(_ => RestoreBackup())">
+                        @AppLangResources.Get(AppLangResourceKind.FreeHandRestoreBackup)
+                    </ArcButton>
+                }
+            </div>
+        }
+
         @if (!IsCompact && _composerHeaderSlotSurfaces.Count > 0)
         {
             <div @key="@("composer-plugin-header-slots")"
@@ -1195,6 +1208,12 @@
     private readonly List<CollabMentionReference> _pickedMentions = [];
     private readonly List<AwPluginContextMentionReference> _pickedPluginContextMentions = [];
     private CancellationTokenSource? _pluginContextQueryCts;
+    private string FreeHandNotice => AppLangResources.Get(State.FreeHandReadOnly ? AppLangResourceKind.FreeHandReadOnly
+        : State.FreeHandBashMissing ? AppLangResourceKind.FreeHandNoBash
+        : State.SelectedPermissionId == "bypassPermissions" ? AppLangResourceKind.FreeHandFullRisk : AppLangResourceKind.FreeHandAskRisk);
+
+    private void RestoreBackup() => State.RestoreFreeHandBackup?.Invoke();
+
     private readonly List<string> _localPromptHistory = [];
     private int _localHistoryIndex = -1;
     private string _localHistoryDraft = string.Empty;
@@ -3649,6 +3668,8 @@
         IsEnginePickerOpen = open;
         if (open)
         {
+            // Restored tabs can be created before the desktop has applied the saved language.
+            if (State.IsFreeHand) State.SetSupportedPermissions([PermissionModes.Default, PermissionModes.Full]);
             _initialBackendRefOnOpen = !string.IsNullOrEmpty(State.RunningBackendRef)
                 ? State.RunningBackendRef
                 : State.EnginePicker.SelectedBackendRef;

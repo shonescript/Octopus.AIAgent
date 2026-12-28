@@ -627,6 +627,21 @@ public sealed class AgentGuiParityTests
     }
 
     [Fact]
+    public void Permission_track_starts_at_the_saved_full_access_position()
+    {
+        using var session = AwTestApp.Fresh();
+        var panel = new AwPermissionSegmentedPanel
+        {
+            Stops = AwPermissionStop.For(["default", "full"]),
+            SelectedId = "bypassPermissions",
+        };
+        using var mounted = session.MountNode(panel, new Size(400, 160));
+        session.PumpFrames(2);
+        var track = FindByAttr(mounted.Root.RootElement, "data-slot", "permission-track");
+        Assert.Equal("1", track?.GetAttribute("data-fraction"));
+    }
+
+    [Fact]
     public void ConversationHeader_renders_edited_files_context_meter_mcp_badge_and_utility_actions()
     {
         using var session = AwTestApp.Fresh();

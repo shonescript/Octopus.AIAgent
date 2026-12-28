@@ -120,6 +120,11 @@ public interface IExecutableLocator
     IReadOnlyList<string> FindAll(string name, string? pathVariable);
 }
 
+public interface IBashLocator
+{
+    string? FindBash();
+}
+
 public sealed record ProcessResult(int ExitCode, string StandardOutput, string StandardError, bool TimedOut)
 {
     public bool Succeeded => !TimedOut && ExitCode == 0;

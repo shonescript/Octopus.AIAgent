@@ -4,6 +4,8 @@ using Octopus.App.Localization;
 using Octopus.App.Services;
 using Octopus.Core.Agents;
 using Octopus.FreeHand;
+using Octopus.FreeHand.Sessions;
+using Octopus.FreeHand.Shell;
 using Octopus.Platform;
 
 namespace Octopus.App.AgentGui.FreeHand;
@@ -11,6 +13,10 @@ namespace Octopus.App.AgentGui.FreeHand;
 internal sealed record FreeHandBinding(string ProjectId, string? WorkspaceId, string ItemId)
 {
     internal string? BackendRef { get; init; }
+    internal FreeHandApprovalBridge Approval { get; } = new();
+    internal Action<bool>? BashAvailabilityChanged { get; set; }
+    internal Action? ContextDamaged { get; set; }
+    internal string? EndpointId { get; set; }
 }
 
 internal sealed class DesktopAgentTransportFactory(
@@ -23,7 +29,8 @@ internal sealed class DesktopAgentTransportFactory(
             : external.Create(agentId);
 }
 
-internal sealed class FreeHandSessionFactory(IProjectService projects, FreeHandBackendResolver resolver, IAppPaths paths)
+internal sealed class FreeHandSessionFactory(
+    IProjectService projects, FreeHandBackendResolver resolver, IAppPaths paths, IBashLocator? locator = null, IFreeHandShell? shell = null)
 {
     internal static AcpSessionCallbacks Callbacks { get; } = new()
     {
@@ -42,12 +49,6 @@ internal sealed class FreeHandSessionFactory(IProjectService projects, FreeHandB
         var binding = request.FreeHand ?? throw InvalidBinding();
         var agentId = request.AgentId;
         var directory = request.WorkingDirectory;
-        if (binding.ProjectId.Length is < 1 or > 128
-            || binding.ProjectId.Any(static c => !char.IsAsciiLetterOrDigit(c) && c is not '_' and not '-'))
-        {
-            throw InvalidBinding();
-        }
-
         FreeHandBackend ResolveModel(string? modelId)
         {
             resolver.ValidateBinding(projects, binding, agentId, directory);
@@ -56,10 +57,19 @@ internal sealed class FreeHandSessionFactory(IProjectService projects, FreeHandB
         }
 
         var backend = ResolveModel(request.InitialModelId);
-        var projectDirectory = Path.Combine(paths.DataDirectory, "freehand", "v1", binding.ProjectId);
+        string projectDirectory;
+        try
+        {
+            projectDirectory = FreeHandSessionStore.ProjectDirectory(paths.DataDirectory, binding.ProjectId);
+        }
+        catch (InvalidDataException)
+        {
+            throw InvalidBinding();
+        }
         // The transport subscribes to the session before starting it.
         return Task.FromResult<IAcpSession>(
-            new FreeHandSession(backend, directory, projectDirectory, ResolveModel, resolver.ReadSecretAsync, new FreeHandLoop()));
+            new FreeHandSession(backend, directory, projectDirectory, ResolveModel, resolver.ReadSecretAsync, new FreeHandLoop(),
+                binding, locator, shell));
     }
 
     private static InvalidOperationException InvalidBinding() => new(AppLangResources.Get(AppLangResourceKind.FreeHandInvalidBinding));

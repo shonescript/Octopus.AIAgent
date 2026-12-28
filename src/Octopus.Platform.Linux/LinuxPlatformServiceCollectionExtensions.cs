@@ -13,6 +13,7 @@ public static class LinuxPlatformServiceCollectionExtensions
         services.AddSingleton<IProcessRunner, ProcessRunner>();
         services.AddSingleton<IShellCommandBuilder, ShellCommandBuilder>();
         services.AddSingleton<IExecutableLocator, UnixExecutableLocator>();
+        services.AddSingleton<IBashLocator, UnixBashLocator>();
         services.AddSingleton<IShellResolver, LinuxShellResolver>();
         services.AddSingleton<ILoginEnvironment, UnixLoginEnvironment>();
         services.AddSingleton<ITerminalEnvironment>(_ => new LinuxTerminalEnvironment());

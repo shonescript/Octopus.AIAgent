@@ -602,20 +602,23 @@
                           @onclick="@(ev => HandleSelectHistoryScope("workspace"))">
                         <text>@HistoryScopeWorkspaceLabel</text>
                     </span>
-                    <span class="@(IsScopeActive("project") ? "aw-history-seg-btn active" : "aw-history-seg-btn")"
-                          data-slot="agent-history-scope-project"
-                          data-scope="project"
-                          data-active="@(IsScopeActive("project") ? "true" : "false")"
-                          @onclick="@(ev => HandleSelectHistoryScope("project"))">
-                        <text>@HistoryScopeProjectLabel</text>
-                    </span>
-                    <span class="@(IsScopeActive("all") ? "aw-history-seg-btn active" : "aw-history-seg-btn")"
-                          data-slot="agent-history-scope-all"
-                          data-scope="all"
-                          data-active="@(IsScopeActive("all") ? "true" : "false")"
-                          @onclick="@(ev => HandleSelectHistoryScope("all"))">
-                        <text>@HistoryScopeAllLabel</text>
-                    </span>
+                    @if (!State.Composer.IsFreeHand)
+                    {
+                        <span class="@(IsScopeActive("project") ? "aw-history-seg-btn active" : "aw-history-seg-btn")"
+                              data-slot="agent-history-scope-project"
+                              data-scope="project"
+                              data-active="@(IsScopeActive("project") ? "true" : "false")"
+                              @onclick="@(ev => HandleSelectHistoryScope("project"))">
+                            <text>@HistoryScopeProjectLabel</text>
+                        </span>
+                        <span class="@(IsScopeActive("all") ? "aw-history-seg-btn active" : "aw-history-seg-btn")"
+                              data-slot="agent-history-scope-all"
+                              data-scope="all"
+                              data-active="@(IsScopeActive("all") ? "true" : "false")"
+                              @onclick="@(ev => HandleSelectHistoryScope("all"))">
+                            <text>@HistoryScopeAllLabel</text>
+                        </span>
+                    }
                 </div>
 
                 <div class="aw-history-segmented" data-slot="agent-history-sort-tabs">

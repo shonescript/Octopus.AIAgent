@@ -3,6 +3,7 @@ using Microsoft.Extensions.DependencyInjection;
 using Octopus.Acp.Process;
 using Octopus.Agents;
 using Octopus.Agents.Providers;
+using Octopus.App.Activity;
 using Octopus.App.AgentGui;
 using Octopus.App.AgentGui.FreeHand;
 using Octopus.App.AgentGui.Live;
@@ -12,6 +13,7 @@ using Octopus.App.Remote;
 using Octopus.Core.Agents;
 using Octopus.Core.Projects;
 using Octopus.FreeHand.Tests;
+using Octopus.Platform;
 using Octopus.Runtime;
 using Xunit;
 
@@ -19,6 +21,11 @@ namespace Octopus.App.Tests;
 
 public sealed class FreeHandDesktopTests
 {
+    private sealed class TestLocator : IBashLocator
+    {
+        public string FindBash() => typeof(TestLocator).Assembly.Location;
+    }
+
     [Fact]
     public async Task Worktree_uses_custom_responses_without_an_external_session_or_remote_attachment()
     {
@@ -27,6 +34,7 @@ public sealed class FreeHandDesktopTests
         using var host = await LiveRuntimeTestHost.StartAsync(ct, services =>
         {
             services.AddSingleton<IAcpSessionFactory>(external);
+            services.AddSingleton<IBashLocator>(new TestLocator());
             services.AddSingleton(static sp => new DesktopAgentCatalog(sp.GetRequiredService<IAgentCatalog>(), enabled: true));
         });
         var runtime = host.Runtime;
@@ -79,8 +87,10 @@ public sealed class FreeHandDesktopTests
         Assert.Equal(PermissionModes.Default, view.State.Composer.SelectedPermissionId);
         Assert.Equal(AppLangResources.Get(AppLangResourceKind.FreeHandAskEveryTime), view.State.Composer.SelectedPermissionStop.Label);
         Assert.False(view.State.Composer.ShowAgentPicker);
-        Assert.Null(view.OnOpenHistory);
-        Assert.Null(view.OnSelectHistorySession);
+        Assert.NotNull(view.OnOpenHistory);
+        Assert.NotNull(view.OnSelectHistorySession);
+        Assert.NotNull(view.OnRefreshHistorySessions);
+        Assert.NotNull(view.OnLoadMoreHistory);
         Assert.Null(view.OnContinueInTerminal);
         Assert.Null(view.OnForkSession);
         Assert.Null(view.OnOpenMcpSettings);
@@ -96,7 +106,18 @@ public sealed class FreeHandDesktopTests
         await File.WriteAllTextAsync(file, "PRIVATE_FILE_CONTENT", ct);
         await File.WriteAllTextAsync(Path.Combine(worktree.Path, "AGENTS.md"), "WORKTREE_GUIDANCE", ct);
         await File.WriteAllTextAsync(Path.Combine(worktree.Path, "CLAUDE.md"), "EXCLUDED_GUIDANCE", ct);
-        var result = await controller.SendPromptAsync("第一个问题", [new("file", "file.txt", file)], cancellationToken: ct);
+        var waiting = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        controller.Bridge.OnActivityChanged += activity =>
+        {
+            if (activity == ItemActivity.Waiting) waiting.TrySetResult();
+        };
+        var turn = controller.SendPromptAsync("第一个问题", [new("file", "file.txt", file)], cancellationToken: ct);
+        await waiting.Task.WaitAsync(TimeSpan.FromSeconds(10), ct);
+        var card = Assert.Single(controller.Bridge.PendingApprovals);
+        Assert.Equal("pwd", card.ToolArguments);
+        Assert.Contains(worktree.Path, card.Description);
+        Assert.True(controller.Bridge.TryReject(card.Id));
+        var result = await turn.WaitAsync(TimeSpan.FromSeconds(10), ct);
         Assert.Equal("end_turn", result.StopReason);
         Assert.True(authenticated);
         Assert.Equal(38, result.Usage?.TotalTokens);
@@ -137,6 +158,132 @@ public sealed class FreeHandDesktopTests
         await Assert.ThrowsAsync<InvalidOperationException>(() => controller.SendPromptAsync("stale", cancellationToken: ct));
         Assert.Equal(0, external.CreateCount);
         Assert.Equal(3, server.Requests.Count);
+    }
+
+    [Fact]
+    public async Task History_focuses_the_open_tab_and_rejects_other_worktrees_before_dropping_the_current_session()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        using var host = await LiveRuntimeTestHost.StartAsync(ct, static services =>
+            services.AddSingleton(static sp => new DesktopAgentCatalog(sp.GetRequiredService<IAgentCatalog>(), enabled: true)));
+        var runtime = host.Runtime;
+        var project = await runtime.AddProjectAsync(host.Root, cancellationToken: ct);
+        var worktree = runtime.ProjectService.AddWorkspace(project, new ProjectWorkspace
+        {
+            Path = Directory.CreateDirectory(Path.Combine(host.Root, "side")).FullName,
+            Branch = "side",
+        });
+        await using var server = new LocalSseFixture(LocalSseFixture.ResponseText("FIRST_REPLY"), LocalSseFixture.ResponseText("SECOND_REPLY"))
+        {
+            RequestPath = "/v1/responses",
+        };
+        var backend = await SaveProviderAsync(server, ct);
+        async Task<AwAcpSessionController> OpenAsync(string? workspaceId, CancellationToken cancellationToken)
+        {
+            var pane = runtime.OpenAgentTab("freehand", workspaceId: workspaceId, launch: new() { BackendRef = backend, Model = "m" });
+            Assert.NotNull(pane);
+            var controller = Assert.IsType<AwAcpSessionController>(runtime.FindAgentSession(pane.Id));
+            await controller.EnsureStartedAsync(cancellationToken: cancellationToken);
+            return controller;
+        }
+
+        var first = await OpenAsync(null, ct);
+        var firstId = first.SessionId;
+        Assert.NotNull(firstId);
+        await first.SendPromptAsync("FIRST_PROMPT", cancellationToken: ct);
+        var other = await OpenAsync(worktree.Id, ct);
+        var otherId = other.SessionId;
+        Assert.NotNull(otherId);
+        var second = await OpenAsync(null, ct);
+        var secondId = second.SessionId;
+        Assert.NotNull(secondId);
+        await second.SendPromptAsync("SECOND_PROMPT", cancellationToken: ct);
+        Assert.DoesNotContain("FIRST_PROMPT", server.Requests[1].GetRawText());
+        await runtime.RefreshAgentSessionHistoryAsync(second.ItemId, ct);
+        var entries = second.State.SessionHistoryEntries;
+        Assert.Equal(2, entries.Count);
+        Assert.Contains(entries, e => e.SessionId == firstId && !e.IsCurrent);
+        Assert.Contains(entries, e => e.SessionId == secondId && e.IsCurrent);
+        Assert.True(await runtime.LoadAgentHistorySessionAsync(second.ItemId, firstId, ct));
+        Assert.Equal(first.ItemId, project.ActiveItemId);
+        Assert.Equal(secondId, second.SessionId);
+        Assert.False(await runtime.LoadAgentHistorySessionAsync(second.ItemId, otherId, ct));
+        Assert.False(await runtime.LoadAgentHistorySessionAsync(second.ItemId, "../foreign", ct));
+        Assert.NotNull(second.State.ErrorBanner);
+        Assert.Equal(secondId, second.SessionId);
+        Assert.Single(second.State.Messages, static m => m.VisibleUserText == "SECOND_PROMPT");
+
+        await first.ResetForFreshSessionAsync(ct);
+        Assert.True(await runtime.LoadAgentHistorySessionAsync(second.ItemId, firstId, ct));
+        Assert.Equal(firstId, second.SessionId);
+        Assert.Equal(firstId, runtime.ProjectService.FindItem(second.ItemId)?.AcpSessionId);
+        Assert.Single(second.State.Messages, static m => m.VisibleUserText == "FIRST_PROMPT");
+        Assert.DoesNotContain(second.State.Messages, static m => m.VisibleUserText == "SECOND_PROMPT");
+        Assert.Empty(second.Bridge.PendingApprovals);
+        Assert.Equal(2, server.Requests.Count);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task Restart_respects_the_resume_setting_and_keeps_old_history_available_for_explicit_selection(bool resume)
+    {
+        var ct = TestContext.Current.CancellationToken;
+        using var host = await LiveRuntimeTestHost.StartAsync(ct, static services =>
+            services.AddSingleton(static sp => new DesktopAgentCatalog(sp.GetRequiredService<IAgentCatalog>(), enabled: true)));
+        var runtime = host.Runtime;
+        runtime.Settings.Update(settings =>
+        {
+            settings.Terminal.RestoreItemsOnStartup = true;
+            settings.Terminal.ResumeAgentsOnRestart = resume;
+        });
+        await using var server = new LocalSseFixture(LocalSseFixture.ResponseText("reply")) { RequestPath = "/v1/responses" };
+        var backend = await SaveProviderAsync(server, ct);
+        await runtime.AddProjectAsync(host.Root, cancellationToken: ct);
+        var pane = runtime.OpenAgentTab("freehand", launch: new() { BackendRef = backend, Model = "m" });
+        Assert.NotNull(pane);
+        var original = Assert.IsType<AwAcpSessionController>(runtime.FindAgentSession(pane.Id));
+        await original.EnsureStartedAsync(cancellationToken: ct);
+        var savedId = original.SessionId;
+        Assert.NotNull(savedId);
+        await original.SendPromptAsync("saved prompt", cancellationToken: ct);
+        await original.SelectPermissionAsync(PermissionModes.Full, ct);
+        await runtime.ProjectService.FlushAsync();
+        await runtime.TabRegistry.ReleaseAsync(pane.Id);
+        await runtime.ProjectService.LoadAsync();
+        Assert.True(runtime.ProjectService.WasRestored(pane.Id));
+        var project = runtime.ProjectService.Current;
+        Assert.NotNull(project);
+        var item = Assert.Single(project.Items);
+        runtime.TabRegistry.GetOrCreate(project, item);
+        var reopened = Assert.IsType<AwAcpSessionController>(runtime.FindAgentSession(pane.Id));
+        Assert.NotSame(original, reopened);
+        await reopened.EnsureStartedAsync(cancellationToken: ct);
+        Assert.Equal("bypassPermissions", reopened.State.Composer.SelectedPermissionId);
+        Assert.Equal(resume, savedId == reopened.SessionId);
+        if (!resume)
+        {
+            Assert.Empty(reopened.State.Messages);
+            var entries = await runtime.ListAgentHistorySessionsAsync(item.Id, ct);
+            Assert.Contains(entries, entry => entry.SessionId == savedId);
+            Assert.True(await runtime.LoadAgentHistorySessionAsync(item.Id, savedId, ct));
+        }
+
+        Assert.Equal(savedId, reopened.SessionId);
+        Assert.Single(reopened.State.Messages, static m => m.VisibleUserText == "saved prompt");
+        Assert.Single(server.Requests);
+    }
+
+    private static async Task<string> SaveProviderAsync(LocalSseFixture server, CancellationToken cancellationToken)
+    {
+        var provider = await AwAppHost.Get<IModelProviderService>().SaveAsync(new()
+        {
+            Name = "local",
+            Protocol = ProviderProtocol.OpenAIResponses,
+            BaseUrl = server.Endpoint,
+            Models = [new() { Id = "m" }],
+        }, cancellationToken: cancellationToken);
+        return AgentBackendRefs.Provider(provider.Id);
     }
 
     private static IEnumerable<string?> Strings(JsonElement value) => value.ValueKind switch
@@ -199,6 +346,9 @@ public sealed class FreeHandDesktopTests
         await newController.SendPromptAsync("provider-two", cancellationToken: ct);
         Assert.Equal(second, newController.LaunchedBackendRef);
         Assert.DoesNotContain("provider-one-only", server.Requests[1].GetRawText());
+        Assert.Equal(newController.SessionId, Assert.Single(await runtime.ListAgentHistorySessionsAsync(other.Id, ct)).SessionId);
+        Assert.NotNull(controller.SessionId);
+        Assert.False(await runtime.LoadAgentHistorySessionAsync(other.Id, controller.SessionId, ct));
         Assert.True(AgentBackendRefs.TryParseProvider(first, out var providerId));
         providers.SetEnabled(providerId, false);
         Assert.False(composer.FreeHandModelReady);

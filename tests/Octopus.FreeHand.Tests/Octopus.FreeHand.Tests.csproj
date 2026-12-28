@@ -10,6 +10,7 @@
     </ItemGroup>
     <ItemGroup>
         <ProjectReference Include="../../src/Octopus.FreeHand/Octopus.FreeHand.csproj" />
+        <ProjectReference Include="../../src/Octopus.Platform.Windows/Octopus.Platform.Windows.csproj" />
         <Using Include="Xunit" />
     </ItemGroup>
 </Project>

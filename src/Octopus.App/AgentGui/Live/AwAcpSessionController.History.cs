@@ -1,6 +1,7 @@
 using Octopus.Acp.Protocol;
 using Octopus.Acp.Transport;
 using Octopus.Agents.Sessions;
+using Octopus.App.AgentGui.FreeHand;
 using Octopus.App.Localization;
 
 namespace Octopus.App.AgentGui.Live;
@@ -30,7 +31,7 @@ public sealed partial class AwAcpSessionController
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
         ArgumentNullException.ThrowIfNull(isInFolders);
-        if (IsFreeHand) return new AwSessionHistoryPage([], null);
+        if (IsFreeHand) return await ListFreeHandHistoryPageAsync(cursor, cancellationToken).ConfigureAwait(false);
 
         var byId = new Dictionary<string, AcpSessionInfo>(StringComparer.Ordinal);
         var nextCursor = cursor;
@@ -85,6 +86,73 @@ public sealed partial class AwAcpSessionController
         return new AwSessionHistoryPage(
             [.. byId.Values.OrderByDescending(static s => s.UpdatedAt ?? s.CreatedAt ?? DateTimeOffset.MinValue)],
             nextCursor);
+    }
+
+    private async Task<AwSessionHistoryPage> ListFreeHandHistoryPageAsync(string? cursor, CancellationToken cancellationToken)
+    {
+        // This index is already scoped to the bound project, worktree and provider, including when disconnected.
+        if (FreeHand is not { BackendRef.Length: > 0 } binding || string.IsNullOrWhiteSpace(AppDataDirectory))
+        {
+            return new([], null);
+        }
+
+        var page = await FreeHandHistory.ListAsync(AppDataDirectory, binding, State.WorkingDirectory, cursor, cancellationToken)
+            .ConfigureAwait(false);
+        return new(page.Sessions, page.NextCursor);
+    }
+
+    private async Task<bool> LoadFreeHandHistoryAsync(string sessionId, CancellationToken cancellationToken)
+    {
+        var loaded = false;
+        await TrackAgentSwitchAsync(async () =>
+        {
+            if (_disposed || FreeHand is not { BackendRef.Length: > 0 } binding || string.IsNullOrWhiteSpace(AppDataDirectory))
+            {
+                return;
+            }
+
+            if (IsConnected && SessionId == sessionId)
+            {
+                loaded = true;
+                return;
+            }
+
+            if (IsBusy || IsConnectInFlight || IsAwaitingIdle || State.QueuedPrompts.HasQueuedPrompts)
+            {
+                RunOnUi(() => State.ErrorBanner = AppLangResources.Get(AppLangResourceKind.AgentGuiToolRunning));
+                return;
+            }
+
+            BeginHistoryLoading();
+            try
+            {
+                // Validate before releasing the current lease or discarding its timeline. Only the session can replay a journal.
+                if (PrepareBackendBeforeConnectAsync is { } prepare) await prepare(cancellationToken).ConfigureAwait(false);
+                await FreeHandHistory.ValidateAsync(AppDataDirectory, binding, State.WorkingDirectory, sessionId, cancellationToken)
+                    .ConfigureAwait(false);
+                cancellationToken.ThrowIfCancellationRequested();
+                if (_disposed || binding != FreeHand) return;
+
+                Interlocked.Exchange(ref _pendingInitialPrompt, null);
+                Bridge.ResetTimeline();
+                RunOnUi(() =>
+                {
+                    State.Composer.ClearQuotes();
+                    State.ClearEditingTurnState(restoreDraft: false);
+                });
+                var started = await StartAsync(sessionId, cancellationToken).ConfigureAwait(false);
+                loaded = started.SessionId == sessionId;
+            }
+            catch (InvalidOperationException error)
+            {
+                if (!_disposed) RunOnUi(() => State.ErrorBanner = FormatErrorBannerSummary(error.Message));
+            }
+            finally
+            {
+                EndHistoryLoading();
+            }
+        }).ConfigureAwait(false);
+        return loaded;
     }
 
     private async Task<IReadOnlyList<AgentSessionInfo>> ListLocalIndexAsync(

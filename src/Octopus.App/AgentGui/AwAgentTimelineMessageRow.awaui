@@ -953,9 +953,12 @@
                                     </div>
                                 }
                             }
-                            <ArcButton Variant="ButtonVariant.Ghost" Size="ControlSize.Small" OnClick="@(_ => HandleReject(permApproval))">
-                                @AppLangResources.Get(permApproval.HasActionOptions ? AppLangResourceKind.AgentGuiPermissionCancel : AppLangResourceKind.CollabBubbleDeny)
-                            </ArcButton>
+                            @if (!permApproval.HasExplicitRejectOption)
+                            {
+                                <ArcButton Variant="ButtonVariant.Ghost" Size="ControlSize.Small" OnClick="@(_ => HandleReject(permApproval))">
+                                    @AppLangResources.Get(permApproval.HasActionOptions ? AppLangResourceKind.AgentGuiPermissionCancel : AppLangResourceKind.CollabBubbleDeny)
+                                </ArcButton>
+                            }
                         </div>
                     </div>
                 </div>
@@ -1220,14 +1223,17 @@
                                     </ArcButton>
                                 </div>
                             }
-                            <ArcButton Variant="ButtonVariant.Ghost" Size="ControlSize.Small" OnClick="@(_ => HandleReject(approval))">
-                                @AppLangResources.Get(approval.Kind switch
-                                {
-                                    AwApprovalKind.UserInput => AppLangResourceKind.AgentGuiQuestionCancel,
-                                    AwApprovalKind.ToolPermission => AppLangResourceKind.CollabBubbleDeny,
-                                    _ => AppLangResourceKind.AgentGuiPermissionCancel,
-                                })
-                            </ArcButton>
+                            @if (!approval.HasExplicitRejectOption)
+                            {
+                                <ArcButton Variant="ButtonVariant.Ghost" Size="ControlSize.Small" OnClick="@(_ => HandleReject(approval))">
+                                    @AppLangResources.Get(approval.Kind switch
+                                    {
+                                        AwApprovalKind.UserInput => AppLangResourceKind.AgentGuiQuestionCancel,
+                                        AwApprovalKind.ToolPermission => AppLangResourceKind.CollabBubbleDeny,
+                                        _ => AppLangResourceKind.AgentGuiPermissionCancel,
+                                    })
+                                </ArcButton>
+                            }
                         </div>
                     </div>
                 </AwCollapsibleSection>

@@ -72,7 +72,7 @@
         }
         else if (IsFreeHand)
         {
-            <text class="octo-settings-row-desc">@AppLangResources.Get(AppLangResourceKind.FreeHandSimulatedTools)</text>
+            <text class="octo-settings-row-desc">@AppLangResources.Get(AppLangResourceKind.FreeHandBashRisk)</text>
         }
         @if (IsTunnelSelected)
         {

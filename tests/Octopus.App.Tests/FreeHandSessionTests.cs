@@ -34,8 +34,8 @@ public sealed class FreeHandSessionTests
         Assert.Equal("new", start.Kind);
         Assert.StartsWith("fh-", start.SessionId, StringComparison.Ordinal);
         Assert.True(Guid.TryParseExact(start.SessionId[3..], "N", out _));
-        Assert.False(session.Initialized.AgentCapabilities.LoadSession);
-        Assert.False(session.Initialized.AgentCapabilities.SessionCapabilities.SupportsList);
+        Assert.True(session.Initialized.AgentCapabilities.LoadSession);
+        Assert.True(session.Initialized.AgentCapabilities.SessionCapabilities.SupportsList);
         Assert.Null(transport.LaunchEnvironment);
         Assert.Empty(events);
 
@@ -51,7 +51,8 @@ public sealed class FreeHandSessionTests
         Assert.Equal(FreeHandProtocol.Responses, turn.Protocol);
         Assert.Equal(app.Paths.Root, turn.WorkingDirectory);
         Assert.Equal(Path.Combine(app.Paths.Root, start.SessionId), turn.ContextDirectory);
-        Assert.True(turn.SimulateBash);
+        Assert.False(turn.SimulateBash);
+        Assert.False(turn.BashAvailable);
         Assert.Equal("end_turn", result.StopReason);
         Assert.False(session.IsAwaitingIdle);
         Assert.All(events, e =>
@@ -92,6 +93,7 @@ public sealed class FreeHandSessionTests
         var events = new List<AcpRuntimeEvent>();
         session.EventReceived += events.Add;
         var active = session.PromptAsync("cancel me", cancellationToken: ct);
+        await fixture.FirstToolFinished.Task.WaitAsync(TimeSpan.FromSeconds(10), ct);
         Assert.True(session.IsAwaitingIdle);
         var idle = session.WaitForIdleAsync(ct);
         Assert.False(idle.IsCompleted);
@@ -123,7 +125,7 @@ public sealed class FreeHandSessionTests
         using var app = AwTestApp.Fresh();
         var fixture = new ModelFixture();
         await using var session = fixture.CreateSession(app.Paths.Root);
-        await Assert.ThrowsAsync<NotSupportedException>(() => session.StartAsync(app.Paths.Root, resumeSessionId: "old", cancellationToken: ct));
+        await Assert.ThrowsAsync<InvalidOperationException>(() => session.StartAsync(app.Paths.Root, resumeSessionId: "old", cancellationToken: ct));
         Assert.False(session.IsConnected);
         await session.StartAsync(app.Paths.Root, cancellationToken: ct);
         var accepted = 0;
@@ -218,10 +220,39 @@ public sealed class FreeHandSessionTests
         Assert.Single(recording.Submissions);
     }
 
+    [Fact]
+    public async Task Changing_permission_while_loading_preserves_the_new_selection()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        using var app = AwTestApp.Fresh();
+        using var catalog = new DesktopAgentCatalog(new AgentCatalog(app.Paths), enabled: true);
+        var state = new AwAgentGuiTabState { AgentId = "freehand", WorkingDirectory = app.Paths.Root };
+        var connected = new TaskCompletionSource<IAcpSession>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var connecting = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var transport = new AwAcpAgentTransport((_, _, token) =>
+        {
+            connecting.TrySetResult();
+            return connected.Task.WaitAsync(token);
+        });
+        await using var controller = new AwAcpSessionController(state, transport, catalog, itemId: "tab")
+        {
+            FreeHand = new("local", null, "tab"),
+            ConfiguredInitialPermissionId = PermissionModes.Default,
+        };
+        var starting = controller.StartAsync(cancellationToken: ct);
+        await connecting.Task.WaitAsync(TimeSpan.FromSeconds(5), ct);
+        await controller.SelectPermissionAsync(PermissionModes.Full, ct);
+        connected.SetResult(new RecordingSession());
+        await starting;
+        Assert.Equal("bypassPermissions", state.Composer.SelectedPermissionId);
+        Assert.Equal(PermissionModes.Full, controller.ConfiguredInitialPermissionId);
+    }
+
     private sealed class ModelFixture : IFreeHandLoop
     {
         internal List<FreeHandTurn> Turns { get; } = [];
         internal bool BlockFirstTurn { get; init; }
+        internal TaskCompletionSource FirstToolFinished { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
         internal bool FailFirstTurn { get; init; }
         internal int SecretReads { get; private set; }
         internal string Endpoint { get; set; } = "https://example.invalid";
@@ -250,6 +281,7 @@ public sealed class FreeHandSessionTests
             var result = await host.InvokeBashAsync(new BashRequest(turn.TurnId, "1", "printf test", "", 10, false), cancellationToken);
             Assert.Equal(BashStatus.Denied, result.Status);
             Assert.Null(result.ExitCode);
+            FirstToolFinished.TrySetResult();
             if (BlockFirstTurn && Turns.Count == 1) await Task.Delay(Timeout.Infinite, cancellationToken);
             await host.WriteTextAsync("last", "后", cancellationToken);
             return new TurnUsage(10, 3, 4);

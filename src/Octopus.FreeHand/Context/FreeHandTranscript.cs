@@ -1,49 +1,68 @@
-using System.Text.Json;
-using System.Text.Json.Serialization;
 using Microsoft.Extensions.AI;
 
 namespace Octopus.FreeHand.Context;
 
-// Only completed tool pairs belong in model context. A cancelled batch never leaves an orphaned call.
+// A tool is always a Bash request and its result. Standalone results and other tool types are not part of the schema.
 internal sealed record ToolPair(BashRequest Request, string Result);
 
 internal sealed record TranscriptItem(string Role, string Content, List<ToolPair>? Tools = null);
 
-internal sealed record TranscriptDocument(int SchemaVersion, string SessionId, List<TranscriptItem> Items);
+internal sealed record TranscriptDocument(int SchemaVersion, string SessionId, List<TranscriptItem> Items)
+{
+    internal void Validate()
+    {
+        var ids = new HashSet<(Guid TurnId, string CallId)>();
+        foreach (var item in Items)
+        {
+            if (item is not { Role: "user" or "assistant", Content: not null }
+                || (item.Role == "user" && item.Tools is not null)
+                || item.Tools is { Count: 0 }
+                || (string.IsNullOrWhiteSpace(item.Content) && item.Tools is null))
+            {
+                throw new InvalidDataException("Invalid FreeHand context item.");
+            }
 
-[JsonSourceGenerationOptions(PropertyNamingPolicy = JsonKnownNamingPolicy.CamelCase, DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull)]
-[JsonSerializable(typeof(TranscriptDocument))]
-internal sealed partial class TranscriptJson : JsonSerializerContext;
+            if (item.Tools is null) continue;
+            foreach (var pair in item.Tools)
+            {
+                if (pair is not { Request: { } request, Result: not null } || string.IsNullOrWhiteSpace(pair.Result)
+                    || request.TurnId == Guid.Empty || request.TurnId != item.Tools[0].Request.TurnId
+                    || string.IsNullOrWhiteSpace(request.CallId) || !ids.Add((request.TurnId, request.CallId))
+                    || string.IsNullOrWhiteSpace(request.Command) || request.Command.Contains('\0') || request.TimeoutSeconds is < 1 or > 86400)
+                {
+                    throw new InvalidDataException("Invalid FreeHand tool pair.");
+                }
+            }
+        }
+    }
+}
 
 internal sealed class FreeHandTranscript
 {
-    private const int MaxBytes = 16 * 1024 * 1024;
-    private readonly string? _file;
-    private readonly TranscriptDocument _document;
+    private readonly FreeHandTurn _turn;
+    private TranscriptDocument _document;
 
-    private FreeHandTranscript(string? file, TranscriptDocument document)
+    private FreeHandTranscript(FreeHandTurn turn, TranscriptDocument document)
     {
-        _file = file;
+        _turn = turn;
         _document = document;
     }
 
     internal static async Task<FreeHandTranscript> OpenAsync(FreeHandTurn turn, CancellationToken cancellationToken)
     {
-        if (turn.ContextDirectory is null) return new(null, new(1, turn.SessionId, []));
-        var directory = Directory.CreateDirectory(Path.Combine(turn.ContextDirectory, "model"));
-        var file = Path.Combine(directory.FullName, "transcript.json");
-        if (!File.Exists(file)) return new(file, new(1, turn.SessionId, []));
-
-        await using var stream = new FileStream(file, FileMode.Open, FileAccess.Read, FileShare.Read, 4096, useAsync: true);
-        if (stream.Length > MaxBytes) throw new InvalidDataException("FreeHand context exceeds the size limit.");
-        var document = await JsonSerializer.DeserializeAsync(stream, TranscriptJson.Default.TranscriptDocument, cancellationToken)
-            .ConfigureAwait(false);
-        if (document is not { SchemaVersion: 1, Items: not null } || document.SessionId != turn.SessionId)
+        if (turn.ContextDirectory is not { } directory)
         {
-            throw new InvalidDataException("FreeHand context does not match this session.");
+            if (turn.RequireExistingContext) throw new InvalidDataException("Missing FreeHand context directory.");
+            return new(turn, new(1, turn.SessionId, []));
         }
 
-        return new(file, document);
+        if (!turn.RequireExistingContext && !Directory.Exists(Path.Combine(directory, "model")))
+        {
+            await FreeHandContext.EnsureAsync(directory, turn.SessionId, create: true, cancellationToken).ConfigureAwait(false);
+        }
+
+        var path = FreeHandContext.TranscriptPath(directory);
+        return new(turn, await FreeHandContext.ReadAsync(path, turn.SessionId, cancellationToken).ConfigureAwait(false));
     }
 
     internal List<ChatMessage> Messages()
@@ -51,25 +70,12 @@ internal sealed class FreeHandTranscript
         var messages = new List<ChatMessage>();
         foreach (var item in _document.Items)
         {
-            if (item is not { Role: "user" or "assistant", Content: not null }
-                || (item.Role == "user" && item.Tools is not null)
-                || (string.IsNullOrWhiteSpace(item.Content) && item.Tools is not { Count: > 0 }))
-            {
-                throw new InvalidDataException("Invalid FreeHand context item.");
-            }
-
             var message = new ChatMessage(item.Role == "user" ? ChatRole.User : ChatRole.Assistant, item.Content);
             messages.Add(message);
             if (item.Tools is null) continue;
-            var ids = new HashSet<string>(StringComparer.Ordinal);
             foreach (var pair in item.Tools)
             {
-                if (pair is not { Request: { } request, Result: not null } || string.IsNullOrWhiteSpace(request.CallId)
-                    || !ids.Add(request.CallId) || string.IsNullOrWhiteSpace(request.Command) || request.TimeoutSeconds is < 1 or > 86400)
-                {
-                    throw new InvalidDataException("Invalid FreeHand tool pair.");
-                }
-
+                var request = pair.Request;
                 message.Contents.Add(new FunctionCallContent(request.CallId, "bash", new Dictionary<string, object?>
                 {
                     ["command"] = request.Command,
@@ -84,26 +90,47 @@ internal sealed class FreeHandTranscript
         return messages;
     }
 
-    internal Task AppendAsync(TranscriptItem item, CancellationToken cancellationToken)
-    {
-        _document.Items.Add(item);
-        return SaveAsync(cancellationToken);
-    }
+    internal Task BeginTurnAsync(string prompt, CancellationToken cancellationToken) =>
+        CommitAsync(_document, new("user", prompt), cancellationToken);
 
-    internal async Task SaveAsync(CancellationToken cancellationToken)
+    internal async Task CommitRoundAsync(TranscriptItem? item, CancellationToken cancellationToken)
     {
-        if (_file is null) return;
-        var bytes = JsonSerializer.SerializeToUtf8Bytes(_document, TranscriptJson.Default.TranscriptDocument);
-        if (bytes.Length > MaxBytes) throw new InvalidDataException("FreeHand context exceeds the size limit.");
-        var temporary = _file + "." + Guid.NewGuid().ToString("N") + ".tmp";
+        if (_turn.ContextDirectory is not { } directory)
+        {
+            await CommitAsync(_document, item, cancellationToken).ConfigureAwait(false);
+            return;
+        }
+
+        // Keep the accepted snapshot in memory until the edit and this round's completed results are valid together.
         try
         {
-            await File.WriteAllBytesAsync(temporary, bytes, cancellationToken).ConfigureAwait(false);
-            File.Move(temporary, _file, overwrite: true);
+            var edited = await FreeHandContext.ReadAsync(FreeHandContext.TranscriptPath(directory), _turn.SessionId, cancellationToken)
+                .ConfigureAwait(false);
+            await CommitAsync(edited, item, cancellationToken).ConfigureAwait(false);
         }
-        finally
+        catch (InvalidDataException)
         {
-            File.Delete(temporary);
+            await CommitAsync(_document, item, cancellationToken).ConfigureAwait(false);
+            _turn.OnInvalidContextEdit?.Invoke();
         }
+    }
+
+    private async Task CommitAsync(TranscriptDocument document, TranscriptItem? item, CancellationToken cancellationToken)
+    {
+        // A batch is checkpointed after each result. Replace its previous prefix without duplicating it,
+        // even when the next command edits earlier items or drops the checkpoint entirely.
+        if (item?.Tools is { } tools && document.Items.LastOrDefault()?.Tools is { } prefix
+            && prefix.SequenceEqual(tools.Take(prefix.Count)))
+        {
+            document.Items.RemoveAt(document.Items.Count - 1);
+        }
+
+        if (item is not null) document.Items.Add(item);
+        if (_turn.ContextDirectory is { } directory)
+        {
+            await FreeHandContext.SaveAsync(directory, document, overwrite: true, cancellationToken).ConfigureAwait(false);
+        }
+
+        _document = document;
     }
 }

@@ -1,3 +1,5 @@
+using System.Security.Cryptography;
+using System.Text;
 using Octopus.Agents.Engine;
 using Octopus.Agents.Providers;
 using Octopus.App.Bots;
@@ -10,7 +12,11 @@ namespace Octopus.App.AgentGui.FreeHand;
 
 internal sealed record FreeHandBackend(
     string BackendRef, string ProviderId, string DisplayName, string Endpoint, ProviderProtocol Protocol,
-    string ModelId, IReadOnlyList<EngineModel> Models, IReadOnlyDictionary<string, string> Headers);
+    string ModelId, IReadOnlyList<EngineModel> Models, IReadOnlyDictionary<string, string> Headers)
+{
+    // A provider can keep its ID after an endpoint change. Never resume into a different endpoint.
+    internal string EndpointId => Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(Endpoint)));
+}
 
 internal sealed class FreeHandBackendResolver(
     DesktopAgentCatalog catalog,
@@ -135,8 +141,8 @@ internal sealed class FreeHandBackendResolver(
             return AppLangResourceKind.FreeHandInvalidBinding;
         }
 
-        return launch is { Resume: true } || !string.IsNullOrWhiteSpace(launch?.SessionId)
-            ? AppLangResourceKind.FreeHandResumeUnsupported
+        return launch is { Resume: true } && string.IsNullOrWhiteSpace(launch.SessionId)
+            ? AppLangResourceKind.FreeHandInvalidBinding
             : null;
     }
 

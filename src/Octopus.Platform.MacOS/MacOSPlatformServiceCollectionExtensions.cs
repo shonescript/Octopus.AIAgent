@@ -13,6 +13,7 @@ public static class MacOSPlatformServiceCollectionExtensions
         services.AddSingleton<IProcessRunner, ProcessRunner>();
         services.AddSingleton<IShellCommandBuilder, ShellCommandBuilder>();
         services.AddSingleton<IExecutableLocator, UnixExecutableLocator>();
+        services.AddSingleton<IBashLocator, UnixBashLocator>();
         services.AddSingleton<IShellResolver, MacShellResolver>();
         services.AddSingleton<ILoginEnvironment, UnixLoginEnvironment>();
         services.AddSingleton<ITerminalEnvironment>(sp => new MacTerminalEnvironment(sp.GetRequiredService<IProcessRunner>()));

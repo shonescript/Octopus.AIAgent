@@ -5,4 +5,7 @@
         <PackageReference Include="Microsoft.Extensions.AI" />
         <PackageReference Include="Microsoft.Extensions.AI.OpenAI" />
     </ItemGroup>
+    <ItemGroup>
+        <ProjectReference Include="../Octopus.Platform/Octopus.Platform.csproj" />
+    </ItemGroup>
 </Project>

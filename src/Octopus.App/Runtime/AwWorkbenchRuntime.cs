@@ -1539,6 +1539,11 @@ public sealed partial class AwWorkbenchRuntime : IDisposable
             if (RefuseFreeHandLaunch(project, workspaceId, workingDirectory, launch)) return null;
             resolvedId = FreeHandDefinition.Id;
             launch = FreeHandLaunch(project, launch);
+            if (launch.SessionId is { Length: > 0 } id
+                && FindOpenFreeHandItem(project.Id, workspaceId, launch.BackendRef, id) is { } existing)
+            {
+                return OpenProjectItem(project, existing);
+            }
         }
 
         if (!string.IsNullOrWhiteSpace(project.RemoteHost))
@@ -2140,7 +2145,7 @@ public sealed partial class AwWorkbenchRuntime : IDisposable
             return [];
         }
 
-        var sessionService = AwAppHost.IsInitialized ? AwAppHost.TryGet<IAgentSessionService>() : null;
+        var sessionService = controller.FreeHand is null && AwAppHost.IsInitialized ? AwAppHost.TryGet<IAgentSessionService>() : null;
         return await controller.ListHistorySessionsAsync(sessionService, cancellationToken).ConfigureAwait(false);
     }
 
@@ -2158,8 +2163,19 @@ public sealed partial class AwWorkbenchRuntime : IDisposable
             return false;
         }
 
-        var sessionService = AwAppHost.IsInitialized ? AwAppHost.TryGet<IAgentSessionService>() : null;
-        if (controller.State.LocalPathActionsEnabled)
+        if (controller.FreeHand is { } binding)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            if (FindOpenFreeHandItem(binding.ProjectId, binding.WorkspaceId, binding.BackendRef, sessionId) is { } existing
+                && existing.Id != itemId)
+            {
+                RunOnUi(() => FocusSession(existing.Id));
+                return true;
+            }
+        }
+
+        var sessionService = controller.FreeHand is null && AwAppHost.IsInitialized ? AwAppHost.TryGet<IAgentSessionService>() : null;
+        if (controller.FreeHand is null && controller.State.LocalPathActionsEnabled)
         {
             AwMarkdownImages.AllowDirectory(controller.State.WorkingDirectory);
             AwMarkdownImages.AllowDirectory(controller.State.ProjectDirectory);
@@ -3856,6 +3872,7 @@ public sealed partial class AwWorkbenchRuntime : IDisposable
         var requestedAgentId = string.IsNullOrWhiteSpace(session.AgentId) ? "claude" : session.AgentId.Trim();
         if (FreeHandDefinition.IsFreeHand(requestedAgentId))
         {
+            // External transcript indexes have no trusted FreeHand provider or worktree binding.
             ExplainFreeHandRestriction(AppLangResourceKind.FreeHandResumeUnsupported);
             return;
         }
@@ -3942,6 +3959,7 @@ public sealed partial class AwWorkbenchRuntime : IDisposable
             foreach (var controller in _agentSessions.Values)
             {
                 seenIds.Add(controller.ItemId);
+                if (controller.FreeHand is not null) continue;
                 if (controller.IsBusy)
                 {
                     runningCount++;
@@ -4180,6 +4198,7 @@ public sealed partial class AwWorkbenchRuntime : IDisposable
         {
             foreach (var controller in _agentSessions.Values)
             {
+                if (controller.FreeHand is not null) continue;
                 if (approve ? controller.Bridge.TryApprove(row.Id) : controller.Bridge.TryReject(row.Id))
                 {
                     handled = true;

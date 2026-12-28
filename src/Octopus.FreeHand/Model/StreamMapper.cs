@@ -11,7 +11,7 @@ internal sealed class StreamMapper(FreeHandTurn turn)
     private readonly HashSet<string> _callIds = new(StringComparer.Ordinal);
     private int _remaining = 262_144;
 
-    internal async Task<(ChatMessage Assistant, List<BashRequest> Requests, TurnUsage Usage)> ReadAsync(
+    internal async Task<(string Assistant, List<BashRequest> Requests, TurnUsage Usage)> ReadAsync(
         IAsyncEnumerable<AgentResponseUpdate> stream, int round, IFreeHandTurnHost host, CancellationToken cancellationToken)
     {
         var text = new StringBuilder();
@@ -79,9 +79,7 @@ internal sealed class StreamMapper(FreeHandTurn turn)
 
         // Validate the entire batch before the first host callback can request approval.
         var requests = calls.ConvertAll(ParseRequest);
-        var assistant = new ChatMessage(ChatRole.Assistant, output);
-        foreach (var call in calls) assistant.Contents.Add(call);
-        return (assistant, requests, usage);
+        return (output, requests, usage);
     }
 
     private BashRequest ParseRequest(FunctionCallContent call)

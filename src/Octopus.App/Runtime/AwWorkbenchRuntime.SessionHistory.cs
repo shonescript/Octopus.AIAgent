@@ -4,6 +4,7 @@ using Octopus.Acp.Protocol;
 using Octopus.Agents.Sessions;
 using Octopus.App.AgentGui;
 using Octopus.App.Composition;
+using Octopus.Core.Projects;
 
 namespace Octopus.App.Runtime;
 
@@ -11,6 +12,21 @@ namespace Octopus.App.Runtime;
 public sealed partial class AwWorkbenchRuntime
 {
     private readonly ConcurrentDictionary<string, string> _historyCursors = new(StringComparer.Ordinal);
+
+    private ProjectItem? FindOpenFreeHandItem(string projectId, string? workspaceId, string? backendRef, string sessionId)
+    {
+        foreach (var controller in _agentSessions.Values)
+        {
+            if (controller.FreeHand is { } binding && binding.ProjectId == projectId && binding.WorkspaceId == workspaceId
+                && binding.BackendRef == backendRef && !controller.IsDisposed
+                && (controller.SessionId == sessionId || (controller.IsIdleSuspended && controller.ConfiguredResumeSessionId == sessionId)))
+            {
+                return _projects.FindItem(binding.ItemId);
+            }
+        }
+
+        return null;
+    }
 
     /// <summary>Loads the first page of saved sessions for the scope chosen in the popover.</summary>
     public Task RefreshAgentSessionHistoryAsync(string itemId, CancellationToken cancellationToken = default) =>
@@ -67,7 +83,7 @@ public sealed partial class AwWorkbenchRuntime
                 folders,
                 cwd => folders?.Any(folder => paths.IsUnderOrEqual(folder, cwd)) != false,
                 cursor,
-                AwAppHost.TryGetExisting<IAgentSessionService>(),
+                controller.FreeHand is null ? AwAppHost.TryGetExisting<IAgentSessionService>() : null,
                 cancellationToken).ConfigureAwait(false);
 
             var currentId = controller.SessionId ?? item.AcpSessionId;

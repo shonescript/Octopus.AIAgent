@@ -338,6 +338,8 @@ public sealed class AwAcpAgentTransport : IAwAgentTransport
         return session.PromptWithSubmissionCallbackAsync(text, attachments, onPromptWritten, cancellationToken);
     }
 
+    internal FreeHandSession? FreeHandSession => _session as FreeHandSession;
+
     internal Task<AcpPromptResult> SubmitFreeHandAsync(
         FreeHandSubmission submission,
         Action? onPromptWritten,

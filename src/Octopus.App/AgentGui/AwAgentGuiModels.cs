@@ -1315,6 +1315,8 @@ public sealed partial class AwApprovalCardState : ObservableObject
 
     public bool HasActionOptions => ActionOptions.Count > 0;
 
+    internal bool HasExplicitRejectOption { get; init; }
+
     public Action<AwApprovalCardState>? OnApprove { get; set; }
 
     public Action<AwApprovalCardState>? OnApproveAlways { get; set; }
@@ -4747,6 +4749,15 @@ public sealed partial class AwComposerState : ObservableObject
     [NotifyPropertyChangedFor(nameof(CanSend))]
     private bool _freeHandModelReady;
 
+    [ObservableProperty]
+    private bool _freeHandBashMissing;
+
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(CanSend))]
+    private bool _freeHandReadOnly;
+
+    internal Action? RestoreFreeHandBackup { get; set; }
+
     internal bool IsFreeHand => FreeHandDefinition.IsFreeHand(AgentId);
 
     /// <summary>The permission levels the running agent offers; see <see cref="SetSupportedPermissions"/>.</summary>
@@ -4773,9 +4784,15 @@ public sealed partial class AwComposerState : ObservableObject
     public void SetSupportedPermissions(IReadOnlyCollection<string>? modes)
     {
         var stops = AwPermissionStop.For(modes);
-        if (IsFreeHand && stops[0].Id == PermissionModes.Default)
+        if (IsFreeHand)
         {
-            stops = [stops[0] with { Label = AppLangResources.Get(AppLangResourceKind.FreeHandAskEveryTime) }, .. stops.Skip(1)];
+            stops =
+            [
+                new(PermissionModes.Default, AppLangResources.Get(AppLangResourceKind.FreeHandAskEveryTime),
+                    AppLangResources.Get(AppLangResourceKind.FreeHandAskRisk)),
+                new("bypassPermissions", AppLangResources.Get(AppLangResourceKind.PermissionFull),
+                    AppLangResources.Get(AppLangResourceKind.FreeHandFullRisk), IsDanger: true),
+            ];
         }
 
         if (stops.SequenceEqual(PermissionStops))
@@ -5157,7 +5174,7 @@ public sealed partial class AwComposerState : ObservableObject
     }
 
     public bool CanSend =>
-        IsInputEnabled && (!IsFreeHand || FreeHandModelReady)
+        IsInputEnabled && (!IsFreeHand || (FreeHandModelReady && !FreeHandReadOnly))
         && (!string.IsNullOrWhiteSpace(InputText) || Attachments.Count > 0 || Quotes.Count > 0);
 
     public void SelectMode(string id)

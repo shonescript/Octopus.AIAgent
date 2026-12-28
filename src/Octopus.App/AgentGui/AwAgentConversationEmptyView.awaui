@@ -11,7 +11,7 @@
     </text>
 
     <text style="font-size: var(--arc-type-xs, 12.5px); color: var(--arc-text-muted); text-align: center; max-width: 440px; line-height: 1.45;">
-        @AppLangResources.Get(State.Composer.IsFreeHand ? AppLangResourceKind.FreeHandSimulatedTools : AppLangResourceKind.AgentGuiEmptyHint)
+        @AppLangResources.Get(State.Composer.IsFreeHand ? AppLangResourceKind.FreeHandBashRisk : AppLangResourceKind.AgentGuiEmptyHint)
     </text>
 
     @if (State.Composer.CapabilityBadges.Count > 0)

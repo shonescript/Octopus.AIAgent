@@ -12,6 +12,7 @@ public static class WindowsPlatformServiceCollectionExtensions
         services.AddSingleton<IProcessRunner, ProcessRunner>();
         services.AddSingleton<IShellCommandBuilder, ShellCommandBuilder>();
         services.AddSingleton<IExecutableLocator>(_ => new WindowsExecutableLocator());
+        services.AddSingleton<IBashLocator, WindowsBashLocator>();
         services.AddSingleton<IShellResolver, WindowsShellResolver>();
         services.AddSingleton<ILoginEnvironment, WindowsLoginEnvironment>();
         services.AddSingleton<ITerminalEnvironment>(_ => new WindowsTerminalEnvironment());

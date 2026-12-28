@@ -203,6 +203,8 @@
         AwAgentGuiStyles.EnsureRegistered();
         _displayFraction = FractionForIndex(SelectedIndex, Stops.Count);
         EnsureMotionValue(_displayFraction);
+        // The first render precedes mount, so a restored non-default permission needs a fresh thumb and track.
+        if (_displayFraction != 0) Invalidate();
     }
 
     protected override void OnUnmount()

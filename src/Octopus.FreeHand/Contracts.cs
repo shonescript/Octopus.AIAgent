@@ -13,8 +13,10 @@ public sealed record FreeHandTurn(
     public IReadOnlyDictionary<string, string>? Headers { get; init; }
     public string? WorkingDirectory { get; init; }
     public string? ContextDirectory { get; init; }
+    public bool RequireExistingContext { get; init; }
     public Action? OnAccepted { get; init; }
-    public bool SimulateBash { get; init; } = true;
+    public Action? OnInvalidContextEdit { get; init; }
+    public bool SimulateBash { get; init; }
 }
 
 public sealed record BashRequest(

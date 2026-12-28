@@ -44,7 +44,8 @@ public sealed partial class AwWorkbenchRuntime
             Surface = AgentSurface.Gui,
             BackendRef = backend,
             Model = launch?.Model ?? FreeHandBackendResolver.PreferredModel(backend, profile),
-            Prompt = launch?.Prompt,
+            SessionId = launch?.SessionId,
+            Prompt = string.IsNullOrWhiteSpace(launch?.SessionId) ? launch?.Prompt : null,
             DraftText = launch?.DraftText,
             Permission = launch?.Permission == PermissionModes.Full ? PermissionModes.Full : PermissionModes.Default,
             McpServers = [],
@@ -134,7 +135,8 @@ public sealed partial class AwWorkbenchRuntime
             }
 
             var target = resolver.Resolve(state.Composer.EnginePicker.SelectedBackendRef, modelId);
-            if (target.BackendRef != binding.BackendRef && (controller.IsConnected || state.Messages.Count > 0))
+            if (target.BackendRef != binding.BackendRef
+                && (controller.IsConnected || controller.ConfiguredResumeSessionId is not null || state.Messages.Count > 0))
             {
                 // Provider changes start an independent conversation, never forwarding the previous transcript or draft.
                 RunOnUi(() =>
@@ -194,11 +196,7 @@ public sealed partial class AwWorkbenchRuntime
 
     private void ConfigureFreeHandActions(AwAgentGuiTabView view, AwAcpSessionController controller, ProjectItem item)
     {
-        view.OnOpenHistory = null;
-        view.OnRefreshHistorySessions = null;
         view.OnHistoryScopeChanged = null;
-        view.OnLoadMoreHistory = null;
-        view.OnSelectHistorySession = null;
         view.OnLogout = null;
         view.OnOpenMcpSettings = null;
         view.OnToggleSessionMcp = null;
@@ -237,6 +235,7 @@ public sealed partial class AwWorkbenchRuntime
         controller.ForceUnsetEnvironment = null;
         controller.FollowsTakeover = false;
         var backend = resolver.Resolve(controller.FreeHand?.BackendRef, controller.ConfiguredInitialModelId ?? controller.ActiveModelId);
+        if (controller.FreeHand is { } binding) binding.EndpointId = backend.EndpointId;
         controller.ConfiguredBackendRef = backend.BackendRef;
         controller.ConfiguredInitialModelId = backend.ModelId;
     }

@@ -3,6 +3,7 @@ using Microsoft.Agents.AI;
 using Microsoft.Extensions.AI;
 using Octopus.FreeHand.Context;
 using Octopus.FreeHand.Model;
+using Octopus.FreeHand.Shell;
 
 namespace Octopus.FreeHand;
 
@@ -10,7 +11,7 @@ public sealed class FreeHandLoop(int maxRounds = 32) : IFreeHandLoop
 {
     // A declaration lets the model request a command without giving the SDK an executable delegate.
     private static readonly AIFunctionDeclaration Bash = AIFunctionFactory.CreateDeclaration(
-        "bash", "Request a Bash command in the working directory. Describe it briefly in the user's language.",
+        "bash", "Request a foreground Bash command in the working directory. Describe it briefly in the user's language.",
         JsonElement.Parse("""
             {
               "type": "object",
@@ -44,16 +45,14 @@ public sealed class FreeHandLoop(int maxRounds = 32) : IFreeHandLoop
             : turn.WirePrompt + "\n\nSelected paths:\n" + string.Join('\n', turn.SelectedPaths);
         ArgumentException.ThrowIfNullOrWhiteSpace(prompt);
         var transcript = await FreeHandTranscript.OpenAsync(turn, cancellationToken).ConfigureAwait(false);
-        var messages = transcript.Messages();
-        messages.Add(new(ChatRole.User, prompt));
-        await transcript.AppendAsync(new("user", prompt), cancellationToken).ConfigureAwait(false);
+        await transcript.BeginTurnAsync(prompt, cancellationToken).ConfigureAwait(false);
         turn.OnAccepted?.Invoke();
         var mapper = new StreamMapper(turn);
         var total = new TurnUsage(0, 0, 0);
         for (var round = 1; round <= maxRounds; round++)
         {
             cancellationToken.ThrowIfCancellationRequested();
-            var stream = agent.RunStreamingAsync(messages, cancellationToken: cancellationToken);
+            var stream = agent.RunStreamingAsync(transcript.Messages(), cancellationToken: cancellationToken);
             var (assistant, requests, usage) = await mapper.ReadAsync(stream, round, host, cancellationToken).ConfigureAwait(false);
             checked
             {
@@ -62,28 +61,26 @@ public sealed class FreeHandLoop(int maxRounds = 32) : IFreeHandLoop
 
             if (requests.Count == 0)
             {
-                await transcript.AppendAsync(new("assistant", assistant.Text), cancellationToken).ConfigureAwait(false);
+                await transcript.CommitRoundAsync(new("assistant", assistant), cancellationToken).ConfigureAwait(false);
                 return total;
             }
             if (round == maxRounds) break;
 
-            messages.Add(assistant);
             var pairs = new List<ToolPair>();
             foreach (var request in requests)
             {
                 cancellationToken.ThrowIfCancellationRequested();
-                var result = await host.InvokeBashAsync(request, cancellationToken).ConfigureAwait(false);
-                var text = $"{result.Status} exit={result.ExitCode} job={result.JobId} truncated={result.Truncated}\n{result.Output}";
-                messages.Add(new(ChatRole.Tool, [new FunctionResultContent(request.CallId, text)]));
-                // A stop between commands must preserve results that the host has already returned.
-                pairs.Add(new(request, text));
-                if (pairs.Count == 1)
+                try
                 {
-                    await transcript.AppendAsync(new("assistant", assistant.Text, pairs), CancellationToken.None).ConfigureAwait(false);
+                    var result = await host.InvokeBashAsync(request, cancellationToken).ConfigureAwait(false);
+                    var text = $"{result.Status} exit={result.ExitCode} job={result.JobId} truncated={result.Truncated}\n{result.Output}";
+                    pairs.Add(new(request, text));
                 }
-                else
+                finally
                 {
-                    await transcript.SaveAsync(CancellationToken.None).ConfigureAwait(false);
+                    // An interrupted command may have rewritten the file. Preserve the results already returned by the host.
+                    var item = pairs.Count == 0 ? null : new TranscriptItem("assistant", assistant, [.. pairs]);
+                    await transcript.CommitRoundAsync(item, CancellationToken.None).ConfigureAwait(false);
                 }
             }
         }
@@ -99,6 +96,19 @@ public sealed class FreeHandLoop(int maxRounds = 32) : IFreeHandLoop
         if (!turn.BashAvailable || turn.SimulateBash)
         {
             instructions += "Shell execution is unavailable. Do not claim to have run a command or retry a denied command.";
+        }
+        else
+        {
+            instructions += "Bash runs in the foreground as the current user with direct filesystem access. Do not request background jobs. "
+                + "Each command is authorized separately. Check its result and do not retry a denied command.";
+            if (turn.ContextDirectory is { } directory)
+            {
+                var path = FreeHandShell.BashPath(Path.GetFullPath(FreeHandContext.TranscriptPath(directory)));
+                instructions += $"\nYou may edit your model context at {path} using Bash. "
+                    + "To compact it, edit only the JSON items array. Preserve schemaVersion and sessionId. "
+                    + "Each item needs a user or assistant role and string content. Keep Bash request/result pairs together in assistant tools. "
+                    + "Valid edits take effect before the next model request. The host appends this round's completed results.";
+            }
         }
 
         foreach (var name in new[] { "AGENTS.md", "CLAUDE.md" })
