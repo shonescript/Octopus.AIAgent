@@ -2,11 +2,21 @@ namespace Octopus.FreeHand.Shell;
 
 internal delegate int ShellCommand(ShellContext context);
 
-internal sealed class ShellContext(string workingDirectory, ShellOutputBuffer output, CancellationToken token)
+internal sealed class ShellContext(string workingDirectory, ShellOutputBuffer output, CancellationToken token,
+    TimeProvider timeProvider, Action<ReadOnlySpan<char>>? stdout = null)
 {
     internal string WorkingDirectory => workingDirectory;
     internal CancellationToken Token => token;
+    internal DateTimeOffset Now => timeProvider.GetLocalNow();
     internal static bool IsGitBash => !Path.IsPathFullyQualified("/");
+
+    // Only an adjacent wc -c accepts raw lengths, before UTF-8 decoding can replace partial or invalid sequences.
+    internal Action<long>? CountBytes { get; private init; }
+
+    internal ShellContext InDirectory(string absolutePath) => new(absolutePath, output, token, timeProvider, stdout) { CountBytes = CountBytes };
+
+    internal ShellContext PipeTo(Action<ReadOnlySpan<char>> write, Action<long>? countBytes) =>
+        new(workingDirectory, output, token, timeProvider, write) { CountBytes = countBytes };
 
     internal string CurrentDirectory()
     {
@@ -27,6 +37,11 @@ internal sealed class ShellContext(string workingDirectory, ShellOutputBuffer ou
     internal void Write(ReadOnlySpan<char> value)
     {
         token.ThrowIfCancellationRequested();
+        if (stdout is not null)
+        {
+            stdout(value);
+            return;
+        }
         lock (output) output.Append(value);
     }
 
@@ -36,6 +51,17 @@ internal sealed class ShellContext(string workingDirectory, ShellOutputBuffer ou
     {
         Write(value);
         Write("\n");
+    }
+
+    // The outer shell redirects stderr before it constructs the pipeline, so diagnostics bypass filters.
+    internal void ErrorLine(string value)
+    {
+        token.ThrowIfCancellationRequested();
+        lock (output)
+        {
+            output.Append(value);
+            output.Append("\n");
+        }
     }
 
     // Git Bash maps /c/... to the drive root. Other MSYS mounts need the actual shell.
@@ -60,8 +86,11 @@ internal sealed class ShellContext(string workingDirectory, ShellOutputBuffer ou
         return !Path.IsPathRooted(value) || Path.IsPathFullyQualified(value);
     }
 
-    internal string ResolvePath(string path)
+    internal string ResolvePath(string path) => ResolvePath(workingDirectory, path);
+
+    internal static string ResolvePath(string workingDirectory, string path)
     {
+        if (!SupportsPath(path)) throw new UnauthorizedAccessException();
         if (IsGitBash && path.StartsWith('/'))
         {
             path = $"{path[1]}:/{(path.Length > 3 ? path[3..] : "")}";

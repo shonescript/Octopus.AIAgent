@@ -50,6 +50,20 @@ public sealed class SearchCommandTests : IDisposable
     [InlineData("rg -c --hidden 'foo' .")]
     [InlineData("rg -n 'foo' 'src/a file.cs'")]
     [InlineData("find . -type f -iname '*.cs'")]
+    [InlineData("find . -name '*.cs' -o -name '*.md'")]
+    [InlineData(@"find . -type f -a \( -name '*.cs' -o -name '*.md' \)")]
+    [InlineData("find . -name nested -prune -o -type f -print")]
+    [InlineData("find . -path './src/*' -type f ! -iname '代码.cs'")]
+    [InlineData("find . -type f -not -ipath '*/SRC/*'")]
+    [InlineData("find src -type f -size +5c -size -17c")]
+    [InlineData("find . -type f -size 1k")]
+    [InlineData("rg --files -tcs -t md")]
+    [InlineData("rg --files --type=csharp")]
+    [InlineData("rg -n -tcs -w foo src")]
+    [InlineData("rg -n -tcs --context=1 foo src")]
+    [InlineData("rg -n -tcs --context=1 foo 'src/a file.cs'")]
+    [InlineData("rg -n --type csharp -v foo src")]
+    [InlineData("rg --files -t cs -g '*.md'")]
     public async Task RelativePathsAndPrefixesMatchTheTool(string command)
     {
         var token = TestContext.Current.CancellationToken;
@@ -60,6 +74,66 @@ public sealed class SearchCommandTests : IDisposable
         // Parallel walks can change which CRLF ends the output and gets stripped by the shell.
         Assert.Equal(expected.Output.ReplaceLineEndings("\n").Split('\n').Order(StringComparer.Ordinal),
             actual.Output.ReplaceLineEndings("\n").Split('\n').Order(StringComparer.Ordinal));
+    }
+
+    [Theory]
+    [InlineData("find . -type f -name readme.md -print0")]
+    [InlineData("find . -name src -prune -o -name '*.cs' -print")]
+    [InlineData("find src -type f -size 18c -print0")]
+    [InlineData("find src -maxdepth 1 -type f -size +0 -size -2")]
+    [InlineData("rg -C 1 -n foo context.md")]
+    [InlineData("rg -nA2 foo context.md")]
+    [InlineData("rg -nB1 -A 1 foo context.md")]
+    [InlineData("rg -nC2 -A1 foo context.md")]
+    [InlineData("rg -nC2 foo context.md | head -n 2")]
+    [InlineData("rg --before-context=2 --after-context=3 -w foo context.md")]
+    [InlineData("rg -nv 'foo|bar' context.md")]
+    [InlineData("rg -nvC1 'foo|bar' context.md")]
+    [InlineData("rg -nwo 'foo|bar' context.md")]
+    [InlineData("rg -no '[a-z]+' context.md")]
+    [InlineData("rg -n -o -m 2 '^' context.md")]
+    [InlineData("rg -no 'o*' context.md")]
+    [InlineData(@"rg -no '\b' context.md")]
+    [InlineData("rg -no '$' context.md")]
+    [InlineData("rg -oF 'foo.bar' context.md")]
+    [InlineData("rg -nio 'foo' context.md")]
+    [InlineData("rg -c -vw foo context.md")]
+    [InlineData("rg --word-regexp --only-matching foo context.md")]
+    [InlineData("rg --invert-match foo context.md")]
+    public async Task ContextAndFindActionsMatchTheToolExactly(string command)
+    {
+        var token = TestContext.Current.CancellationToken;
+        File.WriteAllText(Path.Combine(_root, "context.md"), "first\nfoo\nfoo\nx\ny\nz\nq\nfoo.bar\nFOO\nfoobar\nbar foo\n\nfoo");
+        await CheckPipelineToolAsync(command, token);
+        var actual = await BuiltinTest.RunAsync(_root, command, token);
+        var expected = await BuiltinTest.BashAsync(_root, command, token);
+        Assert.SkipWhen(expected.ExitCode == 127, "The native search command is unavailable.");
+        Assert.Equal(expected, actual);
+    }
+
+    [Theory]
+    [InlineData("find . -type f -name readme.md -print0 | wc -c")]
+    [InlineData("find . -name src -prune -o -name '*.md' -print | wc -l")]
+    [InlineData("rg -w -o foo 'src/a file.cs' | wc -l")]
+    [InlineData("rg -o '^' 'src/a file.cs' | wc -l")]
+    [InlineData("rg --files -t cs | wc -l")]
+    public async Task SearchResultsAreForwardedToCounters(string command)
+    {
+        var token = TestContext.Current.CancellationToken;
+        await CheckPipelineToolAsync(command, token);
+        var actual = await BuiltinTest.RunAsync(_root, command, token);
+        var expected = await BuiltinTest.BashAsync(_root, command, token);
+        Assert.Equal(expected.ExitCode, actual.ExitCode);
+        // BSD wc pads the result with leading spaces.
+        Assert.Equal(expected.Output.TrimStart(), actual.Output.TrimStart());
+    }
+
+    private async Task CheckPipelineToolAsync(string command, CancellationToken cancellationToken)
+    {
+        // The downstream process can succeed even if the shell couldn't find ripgrep.
+        if (!command.StartsWith("rg ", StringComparison.Ordinal) || !command.Contains(" | ", StringComparison.Ordinal)) return;
+        var probe = await BuiltinTest.BashAsync(_root, "command -v rg", cancellationToken);
+        Assert.SkipWhen(probe.ExitCode != 0, "ripgrep is unavailable.");
     }
 
     [Fact]
@@ -85,6 +159,17 @@ public sealed class SearchCommandTests : IDisposable
         Assert.Equal(1, (await BuiltinTest.RunAsync(_root, "rg -n absent src", token)).ExitCode);
         Assert.Equal(2, (await BuiltinTest.RunAsync(_root, "rg -n absent missing", token)).ExitCode);
         Assert.Equal(1, (await BuiltinTest.RunAsync(_root, "find missing", token)).ExitCode);
+    }
+
+    [Theory]
+    [InlineData("rg foo missing | wc -l")]
+    [InlineData("find missing | wc -l")]
+    public async Task DiagnosticsBypassThePipe(string command)
+    {
+        var result = await BuiltinTest.RunAsync(_root, command, TestContext.Current.CancellationToken);
+        Assert.Equal(0, result.ExitCode);
+        Assert.Contains("missing", result.Output, StringComparison.Ordinal);
+        Assert.Equal("0", result.Output.Split('\n')[^1].TrimStart());
     }
 
     [Fact]
@@ -119,11 +204,27 @@ public sealed class SearchCommandTests : IDisposable
     [Theory]
     [InlineData("rg pattern")]
     [InlineData("rg -P '(?=foo)' .")]
+    [InlineData(@"rg -o '\pL+' src")]
+    [InlineData(@"rg -n '\PZ+' src")]
+    [InlineData(@"rg -n '\n' src")]
+    [InlineData("rg -o '[a-z&&[^aeiou]]+' src")]
+    [InlineData("rg -n '[a-z--aeiou]' src")]
     [InlineData("rg --json foo src")]
     [InlineData("rg -g '*.{js,ts}' foo src")]
     [InlineData("find . -delete")]
     [InlineData("find . -exec echo '{}' +")]
-    [InlineData("find . -name '*.cs' -o -name '*.md'")]
+    [InlineData("find . -name '*.cs' -o -exec echo '{}' +")]
+    [InlineData(@"find . \( -name '*.cs' -o -name '*.md'")]
+    [InlineData("find . -type f -o")]
+    [InlineData("find . -type f -size 12Z")]
+    [InlineData("find . -size +1M")]
+    [InlineData("find . -type f -o -size +1k")]
+    [InlineData("rg -tunknown foo .")]
+    [InlineData("rg -C -1 foo .")]
+    [InlineData("rg -C 10 -o foo .")]
+    [InlineData("rg -B 3 -m 1 foo .")]
+    [InlineData("rg -o -v foo .")]
+    [InlineData("rg -w '@foo' .")]
     [InlineData("find -L .")]
     public void UnsupportedSearchUsesBash(string command) => Assert.Null(ShellBuiltins.TryPlan(command, _root));
 }

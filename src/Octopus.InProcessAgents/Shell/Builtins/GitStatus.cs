@@ -4,12 +4,14 @@ namespace Octopus.FreeHand.Shell;
 
 internal static partial class GitCommands
 {
-    private sealed record StatusRow(string Code, string Path, string? PreviousPath, bool Conflict);
+    private sealed record StatusRow(string Code, string Path, string? PreviousPath, bool Conflict, int Similarity = 0);
 
-    private static GitCommand? PlanStatus(ReadOnlySpan<string> args)
+    private enum StatusFormat { Long, Short, Porcelain, PorcelainV2 }
+
+    private static GitCommand? PlanStatus(ReadOnlySpan<string> args, string directory)
     {
-        var compact = false;
-        var porcelain = false;
+        if (!ParsePaths(ref args, directory, out var paths)) return null;
+        var format = StatusFormat.Long;
         var branch = false;
         var nul = false;
         var options = new StatusOptions { IncludeIgnored = false, RecurseUntrackedDirs = false, IncludeUntracked = true };
@@ -17,20 +19,40 @@ internal static partial class GitCommands
         {
             switch (arg)
             {
-                case "-s" or "--short": compact = true; break;
-                case "--porcelain" or "--porcelain=v1": porcelain = true; break;
+                case "-s" or "--short": format = StatusFormat.Short; break;
+                case "--porcelain" or "--porcelain=v1" or "--porcelain=1":
+                    format = StatusFormat.Porcelain;
+                    break;
+                case "--porcelain=v2" or "--porcelain=2": format = StatusFormat.PorcelainV2; break;
                 case "-b" or "--branch": branch = true; break;
-                case "-sb" or "-bs": compact = branch = true; break;
-                case "-z": nul = porcelain = true; break;
+                case "-sb" or "-bs":
+                    format = StatusFormat.Short;
+                    branch = true;
+                    break;
+                case "-z": nul = true; break;
                 case "-uno" or "--untracked-files=no": options.IncludeUntracked = false; break;
-                case "-u" or "-uall" or "--untracked-files" or "--untracked-files=all": options.RecurseUntrackedDirs = true; break;
-                case "-unormal" or "--untracked-files=normal": options.RecurseUntrackedDirs = false; break;
+                case "-u" or "-uall" or "--untracked-files" or "--untracked-files=all":
+                    options.IncludeUntracked = true;
+                    options.RecurseUntrackedDirs = true;
+                    break;
+                case "-unormal" or "--untracked-files=normal":
+                    options.IncludeUntracked = true;
+                    options.RecurseUntrackedDirs = false;
+                    break;
                 default: return null;
             }
         }
+        // The last explicit format wins. NUL output independently requests root-relative paths.
+        var compact = nul || format != StatusFormat.Long;
         return (repository, context) =>
         {
-            if (repository.Info.IsBare) return Fatal(context, "this operation must be run in a work tree");
+            if (!InsideWorkTree(repository, context)) return Fatal(context, "this operation must be run in a work tree");
+            if (paths.Length > 0)
+            {
+                var filters = ResolveFilters(repository.Info.WorkingDirectory, context, paths);
+                if (filters is null) return 128;
+                options.PathSpec = filters.Count == 0 ? null : [.. filters];
+            }
             var status = repository.RetrieveStatus(options);
             var rows = new List<StatusRow>();
             foreach (var entry in status)
@@ -41,7 +63,8 @@ internal static partial class GitCommands
                 if (!conflict && entry.State.HasFlag(FileStatus.NewInWorkdir)) rows.Add(new("??", entry.FilePath, null, false));
                 var code = conflict ? ConflictCode(repository.Index.Conflicts[entry.FilePath]) : StatusCode(entry.State);
                 if (code == "  ") continue;
-                rows.Add(new(code, entry.FilePath, entry.HeadToIndexRenameDetails?.OldFilePath, conflict));
+                var rename = entry.HeadToIndexRenameDetails;
+                rows.Add(new(code, entry.FilePath, rename?.OldFilePath, conflict, rename?.Similarity ?? 0));
             }
             // libgit2 can interleave untracked and tracked paths, and can sort case-insensitively.
             rows.Sort(static (x, y) =>
@@ -50,15 +73,20 @@ internal static partial class GitCommands
                 return group == 0 ? string.CompareOrdinal(x.Path, y.Path) : group;
             });
             var quote = repository.Config.GetValueOrDefault("core.quotepath", true);
-            var relative = !porcelain && repository.Config.GetValueOrDefault("status.relativepaths", true);
+            if (format == StatusFormat.PorcelainV2)
+            {
+                WritePorcelainV2(repository, context, rows, branch, nul, quote);
+                return 0;
+            }
+            var relative = !nul && format != StatusFormat.Porcelain && repository.Config.GetValueOrDefault("status.relativepaths", true);
             var root = repository.Info.WorkingDirectory;
             string FormatPath(string path)
             {
                 if (relative) path = SlashPath(Path.GetRelativePath(context.WorkingDirectory, Path.Combine(root, path)));
-                return nul ? path : QuotePath(path, quote, compact || porcelain);
+                return nul ? path : QuotePath(path, quote, compact);
             }
 
-            if (compact || porcelain)
+            if (compact)
             {
                 var end = nul ? "\0" : "\n";
                 if (branch) WriteBranch(repository, context, true, end);

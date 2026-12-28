@@ -14,18 +14,36 @@ internal static partial class GitCommands
 
     internal static ShellCommand? TryPlan(string[] args, string workingDirectory)
     {
-        var command = args switch
+        if (args is not ["git", ..]) return null;
+        var directory = workingDirectory;
+        var start = 1;
+        while (start < args.Length)
         {
-            ["git", "branch", "--show-current"] => ShowBranch,
-            ["git", "rev-parse", "--is-inside-work-tree" or "--show-toplevel" or "HEAD"] => (repo, ctx) => RevParse(repo, ctx, args[2]),
-            ["git", "rev-parse", "--abbrev-ref" or "--short" or "--verify", "HEAD"] => (repo, ctx) => RevParse(repo, ctx, args[2]),
-            ["git", "ls-files", ..] => PlanFiles(args.AsSpan(2)),
-            ["git", "status", ..] => PlanStatus(args.AsSpan(2)),
-            ["git", "log", ..] => PlanLog(args.AsSpan(2)),
-            ["git", "diff", ..] => PlanDiff(args.AsSpan(2), workingDirectory),
+            if (args[start] is "--no-pager" or "-P")
+            {
+                start++;
+                continue;
+            }
+            if (args[start] != "-C" || start + 1 == args.Length) break;
+            var path = args[start + 1];
+            start += 2;
+            if (path.Length == 0) continue;
+            if (ExistingDirectory(directory, path) is not { } target) return null;
+            directory = target;
+        }
+        var command = args.AsSpan(start) switch
+        {
+            ["branch", "--show-current"] => ShowBranch,
+            ["rev-parse", "--is-inside-work-tree" or "--show-toplevel" or "HEAD"] => (repo, ctx) => RevParse(repo, ctx, args[start + 1]),
+            ["rev-parse", "--abbrev-ref" or "--short" or "--verify", "HEAD"] => (repo, ctx) => RevParse(repo, ctx, args[start + 1]),
+            ["ls-files", .. var options] => PlanFiles(options, directory),
+            ["status", .. var options] => PlanStatus(options, directory),
+            ["log", .. var options] => PlanLog(options),
+            ["diff", .. var options] => PlanDiff(options, directory),
             _ => null,
         };
-        return command is null || !IsAvailable ? null : context => Run(command, context);
+        return command is null || !IsAvailable ? null : context =>
+            Run(command, directory == context.WorkingDirectory ? context : context.InDirectory(directory));
     }
 
     private static bool ProbeLibrary()
@@ -61,7 +79,7 @@ internal static partial class GitCommands
 
     private static int Fatal(ShellContext context, string message)
     {
-        context.WriteLine("fatal: " + message);
+        context.ErrorLine("fatal: " + message);
         return 128;
     }
 
@@ -75,7 +93,7 @@ internal static partial class GitCommands
     {
         if (option is "--is-inside-work-tree" or "--show-toplevel")
         {
-            var inside = !repository.Info.IsBare && !IsUnder(repository.Info.Path, context.WorkingDirectory);
+            var inside = InsideWorkTree(repository, context);
             if (option == "--is-inside-work-tree") context.WriteLine(inside ? "true" : "false");
             else if (inside) context.WriteLine(SlashPath(Path.TrimEndingDirectorySeparator(repository.Info.WorkingDirectory)));
             else return Fatal(context, "this operation must be run in a work tree");
@@ -98,6 +116,10 @@ internal static partial class GitCommands
         return 0;
     }
 
+    // From inside .git, Git has an index but no working tree, even when the repository itself isn't bare.
+    private static bool InsideWorkTree(Repository repository, ShellContext context) =>
+        !repository.Info.IsBare && !IsUnder(repository.Info.Path, context.WorkingDirectory);
+
     private static bool IsUnder(string root, string directory)
     {
         var relative = SlashPath(Path.GetRelativePath(root, directory));
@@ -106,8 +128,59 @@ internal static partial class GitCommands
 
     private static string SlashPath(string path) => path.Replace(Path.DirectorySeparatorChar, '/');
 
-    private static GitCommand? PlanFiles(ReadOnlySpan<string> args)
+    private static string? ExistingDirectory(string workingDirectory, string path)
     {
+        try
+        {
+            var directory = ShellContext.ResolvePath(workingDirectory, path);
+            return Directory.Exists(directory) ? directory : null;
+        }
+        catch (Exception error) when (error is ArgumentException or UnauthorizedAccessException or IOException or NotSupportedException)
+        {
+            return null;
+        }
+    }
+
+    private static bool ParsePaths(ref ReadOnlySpan<string> args, string directory, out string[] paths)
+    {
+        var separator = args.IndexOf("--");
+        paths = separator < 0 ? [] : args[(separator + 1)..].ToArray();
+        if (separator >= 0) args = args[..separator];
+        foreach (var path in paths)
+        {
+            if (path.Length == 0 || path.StartsWith(':') || path.AsSpan().ContainsAny("*?[\\") || Path.IsPathRooted(path)) return false;
+            // Normalizing a directory-only pathspec can otherwise make it match a file of the same name.
+            if ((path.EndsWith('/') || path.EndsWith("/.", StringComparison.Ordinal)) && ExistingDirectory(directory, path) is null)
+            {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    private static List<string>? ResolveFilters(string root, ShellContext context, string[] paths)
+    {
+        var filters = new List<string>(paths.Length);
+        var all = false;
+        foreach (var path in paths)
+        {
+            var absolute = context.ResolvePath(path);
+            if (!IsUnder(root, absolute))
+            {
+                _ = Fatal(context, $"{path}: '{path}' is outside repository at '{Path.TrimEndingDirectorySeparator(root)}'");
+                return null;
+            }
+            var relative = SlashPath(Path.GetRelativePath(root, Path.TrimEndingDirectorySeparator(absolute)));
+            if (relative == ".") all = true;
+            else filters.Add(relative);
+        }
+        if (all) filters.Clear();
+        return filters;
+    }
+
+    private static GitCommand? PlanFiles(ReadOnlySpan<string> args, string directory)
+    {
+        if (!ParsePaths(ref args, directory, out var operands)) return null;
         var nul = false;
         var full = false;
         foreach (var arg in args)
@@ -122,7 +195,10 @@ internal static partial class GitCommands
         }
         return (repository, context) =>
         {
-            var prefix = repository.Info.IsBare ? "." : SlashPath(Path.GetRelativePath(repository.Info.WorkingDirectory, context.WorkingDirectory));
+            var root = InsideWorkTree(repository, context) ? repository.Info.WorkingDirectory : context.WorkingDirectory;
+            var filters = ResolveFilters(root, context, operands);
+            if (filters is null) return 128;
+            var prefix = SlashPath(Path.GetRelativePath(root, context.WorkingDirectory));
             prefix = prefix == "." ? "" : prefix + "/";
             var quote = repository.Config.GetValueOrDefault("core.quotepath", true);
             // On a case-insensitive filesystem libgit2 can enumerate the index in folded order.
@@ -131,17 +207,32 @@ internal static partial class GitCommands
             foreach (var entry in repository.Index)
             {
                 context.Token.ThrowIfCancellationRequested();
-                if (!entry.Path.StartsWith(prefix, StringComparison.Ordinal)) continue;
-                paths.Add(full ? entry.Path : entry.Path[prefix.Length..]);
+                if (operands.Length == 0 && !entry.Path.StartsWith(prefix, StringComparison.Ordinal)) continue;
+                if (filters.Count != 0 && !MatchesPath(entry.Path, filters)) continue;
+                paths.Add(entry.Path);
             }
             paths.Sort(StringComparer.Ordinal);
-            foreach (var path in paths)
+            foreach (var entry in paths)
             {
+                var path = full || prefix.Length == 0 ? entry : entry.StartsWith(prefix, StringComparison.Ordinal)
+                    ? entry[prefix.Length..] : SlashPath(Path.GetRelativePath(context.WorkingDirectory, Path.Combine(root, entry)));
                 if (nul) context.Write(path + "\0");
                 else context.WriteLine(QuotePath(path, quote));
             }
             return 0;
         };
+    }
+
+    private static bool MatchesPath(string path, List<string> filters)
+    {
+        foreach (var filter in filters)
+        {
+            if (path == filter || (path.Length > filter.Length && path[filter.Length] == '/' && path.StartsWith(filter, StringComparison.Ordinal)))
+            {
+                return true;
+            }
+        }
+        return false;
     }
 
     // Git quotes non-ASCII paths by UTF-8 byte, even for characters represented by surrogate pairs.
@@ -197,12 +288,28 @@ internal static partial class GitCommands
     {
         var oneLine = false;
         var maxCount = int.MaxValue;
+        LogFormat? format = null;
+        var date = "default";
         for (var i = 0; i < args.Length; i++)
         {
             var arg = args[i];
             if (arg == "--oneline")
             {
+                if (format is not null) return null;
                 oneLine = true;
+                continue;
+            }
+            if (arg.StartsWith("--pretty=", StringComparison.Ordinal) || arg.StartsWith("--format=", StringComparison.Ordinal))
+            {
+                if (oneLine || format is not null) return null;
+                format = ParseLogFormat(arg[9..]);
+                if (format is null) return null;
+                continue;
+            }
+            if (arg.StartsWith("--date=", StringComparison.Ordinal))
+            {
+                date = arg[7..];
+                if (date is not ("default" or "short" or "iso" or "iso8601" or "iso-strict" or "iso8601-strict" or "unix")) return null;
                 continue;
             }
             if (arg is "--no-color" or "--no-decorate" or "HEAD") continue;
@@ -216,10 +323,10 @@ internal static partial class GitCommands
             };
             if (!int.TryParse(digits, NumberStyles.None, CultureInfo.InvariantCulture, out maxCount)) return null;
         }
-        return (repository, context) => Log(repository, context, oneLine, maxCount);
+        return (repository, context) => Log(repository, context, oneLine, maxCount, format, date);
     }
 
-    private static int Log(Repository repository, ShellContext context, bool oneLine, int maxCount)
+    private static int Log(Repository repository, ShellContext context, bool oneLine, int maxCount, LogFormat? format, string date)
     {
         if (repository.Info.IsHeadUnborn)
         {
@@ -227,7 +334,7 @@ internal static partial class GitCommands
         }
         var first = true;
         int? width = null;
-        string ShortId(Commit commit) => Abbreviate(repository, commit.Id, width ??= AbbreviationLength(repository));
+        string ShortId(GitObject obj) => Abbreviate(repository, obj.Id, width ??= AbbreviationLength(repository));
         // Looking up HEAD directly avoids constructing a history walk for the common single-commit query.
         var commits = maxCount == 1 ? [repository.Head.Tip] : repository.Commits.Take(maxCount);
         foreach (var commit in commits)
@@ -236,6 +343,14 @@ internal static partial class GitCommands
             if (oneLine)
             {
                 context.WriteLine($"{ShortId(commit)} {commit.MessageShort}");
+                continue;
+            }
+            if (format is not null)
+            {
+                if (!first && !format.Terminate) context.Write("\n");
+                first = false;
+                WriteLogFormat(context, format, commit, ShortId, date);
+                if (format.Terminate) context.Write("\n");
                 continue;
             }
             if (!first) context.WriteLine("");
@@ -248,8 +363,7 @@ internal static partial class GitCommands
             }
             var author = commit.Author;
             context.WriteLine($"Author: {author.Name} <{author.Email}>");
-            var date = author.When.ToString("ddd MMM d HH:mm:ss yyyy zzz", CultureInfo.InvariantCulture);
-            context.WriteLine($"Date:   {date.Remove(date.Length - 3, 1)}\n");
+            context.WriteLine($"Date:   {FormatLogDate(author.When, date)}\n");
             foreach (var line in commit.Message.TrimEnd('\n').Split('\n'))
             {
                 context.WriteLine("    " + line);

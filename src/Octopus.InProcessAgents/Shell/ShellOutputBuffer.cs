@@ -2,7 +2,7 @@ using System.Text;
 
 namespace Octopus.FreeHand.Shell;
 
-internal sealed class ShellOutputBuffer
+internal sealed class ShellOutputBuffer(bool stripInitialBom = false)
 {
     private const int Half = FreeHandShell.OutputLimit / 2;
     private const string Marker = "\n…\n";
@@ -13,6 +13,12 @@ internal sealed class ShellOutputBuffer
     // Keep the final half in a ring once full. Line-oriented commands can emit millions of small writes.
     internal void Append(ReadOnlySpan<char> text)
     {
+        // Process streams already pass through a BOM-aware reader. In-process pipes must preserve the BOM until here.
+        if (stripInitialBom && !text.IsEmpty)
+        {
+            stripInitialBom = false;
+            if (text[0] == '\uFEFF') text = text[1..];
+        }
         if (_tail is null)
         {
             var count = Math.Min(text.Length, FreeHandShell.OutputLimit - _text.Length);

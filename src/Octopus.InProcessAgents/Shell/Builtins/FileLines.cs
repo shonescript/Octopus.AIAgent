@@ -9,9 +9,9 @@ internal static partial class FileCommands
     private static readonly UTF8Encoding PlainUtf8 = new(encoderShouldEmitUTF8Identifier: false);
 
     // Split only at LF. ReadLine would also consume lone CR, and would hide a missing final newline.
-    private static int Print(ShellContext context, FileStream file, long first, long last, bool stripCr = false, bool keepBom = false)
+    private static int Print(ShellContext context, FileStream file, long first, long last, bool stripCr = false)
     {
-        using var reader = new StreamReader(file, keepBom ? PlainUtf8 : Encoding.UTF8, detectEncodingFromByteOrderMarks: false, leaveOpen: true);
+        using var reader = new StreamReader(file, PlainUtf8, detectEncodingFromByteOrderMarks: false, leaveOpen: true);
         Span<char> buffer = stackalloc char[BlockSize];
         var skip = first - 1;
         var take = last - skip;

@@ -5,6 +5,41 @@ namespace Octopus.FreeHand.Shell;
 
 internal static partial class SearchCommands
 {
+    private static bool AddType(HashSet<string> extensions, string type)
+    {
+        string[]? names = type switch
+        {
+            "cs" or "csharp" => [".cs"],
+            "csproj" => [".csproj"],
+            "css" => [".css", ".scss"],
+            "csv" => [".csv"],
+            "dart" => [".dart"],
+            "fsharp" => [".fs", ".fsi", ".fsx"],
+            "go" => [".go"],
+            "html" => [".ejs", ".htm", ".html"],
+            "java" => [".java", ".jsp", ".jspx", ".properties"],
+            "js" => [".cjs", ".js", ".jsx", ".mjs", ".vue"],
+            "json" => [".json", ".sarif", "composer.lock"],
+            "kotlin" => [".kt", ".kts"],
+            "lua" => [".lua"],
+            "markdown" or "md" => [".markdown", ".md", ".mdown", ".mdwn", ".mdx", ".mkd", ".mkdn"],
+            "py" or "python" => [".py", ".pyi"],
+            "rust" => [".rs"],
+            "sql" => [".psql", ".sql"],
+            "swift" => [".swift"],
+            "toml" => [".toml", "Cargo.lock"],
+            "ts" => [".cts", ".mts", ".ts", ".tsx"],
+            "txt" => [".txt"],
+            "vue" => [".vue"],
+            "xml" => [".dtd", ".rng", ".sch", ".xhtml", ".xjb", ".xml", ".xml.dist", ".xsd", ".xsl", ".xslt"],
+            "yaml" => [".yaml", ".yml"],
+            _ => null,
+        };
+        if (names is null) return false;
+        extensions.UnionWith(names);
+        return true;
+    }
+
     private sealed class SearchFilter(string workingDirectory, RipgrepOptions options) : IDisposable
     {
         private sealed record Rule(PathGlob Glob, bool Include, bool DirectoryOnly, bool Preferred, string Directory, int Depth);
@@ -66,6 +101,12 @@ internal static partial class SearchCommands
                     if (_globs[i].Pattern.IsMatch(relative)) return _globs[i].Include;
                 }
                 if (!entry.IsDirectory && _hasInclude) return false;
+            }
+            if (!entry.IsDirectory && options.Extensions.Count > 0 && !options.Extensions.Contains(Path.GetExtension(entry.Name))
+                && !options.Extensions.Contains(entry.Name)
+                && !(options.Extensions.Contains(".xml.dist") && entry.Name.EndsWith(".xml.dist", StringComparison.Ordinal)))
+            {
+                return false;
             }
             // .rgignore has higher precedence than .ignore, even when the latter is more local.
             Rule? match = null;

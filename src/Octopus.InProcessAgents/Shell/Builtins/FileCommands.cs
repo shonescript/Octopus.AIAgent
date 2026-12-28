@@ -20,63 +20,6 @@ internal static partial class FileCommands
         args[^1] is not ("" or "-") && (index == args.Length - 1 && !args[^1].StartsWith('-')
             || index == args.Length - 2 && args[index] == "--");
 
-    private static ShellCommand? PlanList(string[] args)
-    {
-        var hidden = false;
-        var dots = false;
-        var index = 1;
-        while (index < args.Length && args[index].StartsWith('-') && args[index] != "--")
-        {
-            var flags = args[index++].AsSpan(1);
-            if (flags.IsEmpty) return null;
-            foreach (var flag in flags)
-            {
-                if (flag == '1') continue;
-                if (flag is not ('a' or 'A')) return null;
-                hidden = true;
-                dots = flag == 'a';
-            }
-        }
-        if (index == args.Length - 1 && args[index] == "--") index++;
-        if (index < args.Length && !HasFile(args, index)) return null;
-        var operand = index == args.Length ? "." : args[^1];
-        return context => List(context, operand, hidden, dots);
-    }
-
-    private static int List(ShellContext context, string operand, bool hidden, bool dots)
-    {
-        context.Token.ThrowIfCancellationRequested();
-        try
-        {
-            var path = context.ResolvePath(operand);
-            if ((File.GetAttributes(path) & FileAttributes.Directory) == 0)
-            {
-                context.WriteLine(operand);
-                return 0;
-            }
-            var names = new List<string>();
-            if (dots) names.AddRange([".", ".."]);
-            foreach (var entry in Directory.EnumerateFileSystemEntries(path))
-            {
-                context.Token.ThrowIfCancellationRequested();
-                var name = Path.GetFileName(entry);
-                if (hidden || !name.StartsWith('.')) names.Add(name);
-            }
-            names.Sort(StringComparer.Ordinal);
-            foreach (var name in names)
-            {
-                context.Token.ThrowIfCancellationRequested();
-                context.WriteLine(name);
-            }
-            return 0;
-        }
-        catch (Exception error) when (error is IOException or UnauthorizedAccessException)
-        {
-            context.WriteLine($"ls: cannot access '{operand}': {Reason(error)}");
-            return 2;
-        }
-    }
-
     private static ShellCommand? PlanCat(string[] args)
     {
         var start = args.Length > 1 && args[1] == "--" ? 2 : 1;
@@ -88,21 +31,16 @@ internal static partial class FileCommands
         return context =>
         {
             var status = 0;
-            var started = false;
             foreach (var name in args.AsSpan(start))
             {
-                status |= ReadFile(context, "cat", name, CopyFile);
-                started |= status != 0;
+                status |= ReadFile(context, "cat", name, static (ctx, file) =>
+                {
+                    if (ctx.CountBytes is not { } count) return Print(ctx, file, 1, long.MaxValue);
+                    count(file.Length);
+                    return 0;
+                });
             }
             return status;
-
-            int CopyFile(ShellContext ctx, FileStream file)
-            {
-                // Bash's output reader consumes a UTF-8 BOM only at the start of the combined stream.
-                var result = Print(ctx, file, 1, long.MaxValue, keepBom: started);
-                started |= file.Position != 0;
-                return result;
-            }
         };
     }
 
@@ -129,13 +67,19 @@ internal static partial class FileCommands
 
     private static ShellCommand? PlanPrint(string[] args)
     {
-        if (!args[2].EndsWith('p')) return null;
-        var range = args[2].AsSpan(..^1);
+        if (PrintRange(args[2]) is not { } range) return null;
+        return ReadFile(args, (context, file) => Print(context, file, range.First, range.Last));
+    }
+
+    internal static (long First, long Last)? PrintRange(string expression)
+    {
+        if (!expression.EndsWith('p')) return null;
+        var range = expression.AsSpan(..^1);
         var comma = range.IndexOf(',');
         if (!Number(comma < 0 ? range : range[..comma], out var first) || first == 0) return null;
         var last = first;
         if (comma >= 0 && (!Number(range[(comma + 1)..], out last) || last < first)) return null;
-        return ReadFile(args, (context, file) => Print(context, file, first, last));
+        return (first, last);
     }
 
     private static bool Number(ReadOnlySpan<char> value, out long result) =>
@@ -158,7 +102,7 @@ internal static partial class FileCommands
             var directory = Directory.Exists(path);
             var reason = directory ? "Is a directory" : Reason(error);
             var quoted = name.Contains(' ') ? $"'{name}'" : name;
-            context.WriteLine(command switch
+            context.ErrorLine(command switch
             {
                 "head" or "tail" when directory => $"{command}: error reading '{name}': {reason}",
                 "head" or "tail" => $"{command}: cannot open '{name}' for reading: {reason}",

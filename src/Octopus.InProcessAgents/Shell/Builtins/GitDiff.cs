@@ -5,23 +5,15 @@ namespace Octopus.FreeHand.Shell;
 
 internal static partial class GitCommands
 {
-    private enum DiffOutput { Patch, Stat, Names }
+    private enum DiffOutput { Patch, Stat, Names, NameStatus, NumStat }
 
     private static GitCommand? PlanDiff(ReadOnlySpan<string> args, string workingDirectory)
     {
         var staged = false;
         var head = false;
+        var nul = false;
         var output = DiffOutput.Patch;
-        var separator = args.IndexOf("--");
-        var paths = separator < 0 ? [] : args[(separator + 1)..].ToArray();
-        if (separator >= 0) args = args[..separator];
-        foreach (var path in paths)
-        {
-            if (path.Length == 0 || path.StartsWith(':') || path.AsSpan().ContainsAny("*?[\\") || Path.IsPathRooted(path))
-            {
-                return null;
-            }
-        }
+        if (!ParsePaths(ref args, workingDirectory, out var paths)) return null;
         foreach (var arg in args)
         {
             switch (arg)
@@ -30,12 +22,16 @@ internal static partial class GitCommands
                 case "HEAD" when !head: head = true; break;
                 case "--stat" when output == DiffOutput.Patch: output = DiffOutput.Stat; break;
                 case "--name-only" when output == DiffOutput.Patch: output = DiffOutput.Names; break;
+                case "--name-status" when output == DiffOutput.Patch: output = DiffOutput.NameStatus; break;
+                case "--numstat" when output == DiffOutput.Patch: output = DiffOutput.NumStat; break;
+                case "-z": nul = true; break;
                 case "--no-color": break;
                 default: return null;
             }
         }
-        if (output != DiffOutput.Names && !SupportsPatch(workingDirectory)) return null;
-        return (repository, context) => Diff(repository, context, staged, head, output, paths);
+        if (nul && output is DiffOutput.Patch or DiffOutput.Stat) return null;
+        if (output is not (DiffOutput.Names or DiffOutput.NameStatus) && !SupportsPatch(workingDirectory)) return null;
+        return (repository, context) => Diff(repository, context, staged, head, output, paths, nul);
     }
 
     private static bool SupportsPatch(string directory)
@@ -58,27 +54,13 @@ internal static partial class GitCommands
         }
     }
 
-    private static int Diff(Repository repository, ShellContext context, bool staged, bool head, DiffOutput output, string[] paths)
+    private static int Diff(Repository repository, ShellContext context, bool staged, bool head, DiffOutput output, string[] paths, bool nul)
     {
-        if (repository.Info.IsBare) return Fatal(context, "this operation must be run in a work tree");
+        var inside = InsideWorkTree(repository, context);
+        if (!inside && !staged) return Fatal(context, "this operation must be run in a work tree");
         if (head && repository.Info.IsHeadUnborn) return Fatal(context, "bad revision 'HEAD'");
-        var root = repository.Info.WorkingDirectory;
-        var filters = new List<string>(paths.Length);
-        foreach (var path in paths)
-        {
-            var absolute = context.ResolvePath(path);
-            if (!IsUnder(root, absolute))
-            {
-                return Fatal(context, $"{path}: '{path}' is outside repository at '{Path.TrimEndingDirectorySeparator(root)}'");
-            }
-            var relative = SlashPath(Path.GetRelativePath(root, absolute));
-            if (relative == ".")
-            {
-                filters.Clear();
-                break;
-            }
-            filters.Add(relative);
-        }
+        var filters = ResolveFilters(inside ? repository.Info.WorkingDirectory : context.WorkingDirectory, context, paths);
+        if (filters is null) return 128;
         var pathspec = filters.Count == 0 ? null : filters;
         ExplicitPathsOptions? exact = null;
         if (head && !staged)
@@ -109,16 +91,44 @@ internal static partial class GitCommands
         };
         var quote = repository.Config.GetValueOrDefault("core.quotepath", true);
         context.Token.ThrowIfCancellationRequested();
-        if (output == DiffOutput.Names)
+        if (output is DiffOutput.Names or DiffOutput.NameStatus)
         {
             // A name-only query should not materialize any hunks or blob text.
             using var changes = staged || head
                 ? repository.Diff.Compare<TreeChanges>(repository.Head.Tip?.Tree, targets, pathspec, exact, options)
                 : repository.Diff.Compare<TreeChanges>(pathspec, false, null, options);
-            foreach (var change in changes)
+            RepositoryStatus? status = null;
+            var separator = nul ? "\0" : "\t";
+            foreach (var change in changes.OrderBy(c => c.Path, StringComparer.Ordinal))
             {
                 context.Token.ThrowIfCancellationRequested();
-                context.WriteLine(QuotePath(change.Path, quote));
+                if (output == DiffOutput.NameStatus)
+                {
+                    if (change.Status == ChangeKind.Renamed)
+                    {
+                        var score = 100;
+                        if (change.OldOid != change.Oid)
+                        {
+                            status ??= repository.RetrieveStatus(new StatusOptions { Show = StatusShowOption.IndexOnly, IncludeIgnored = false });
+                            score = status[change.Path]?.HeadToIndexRenameDetails?.Similarity ?? 100;
+                        }
+                        var oldPath = nul ? change.OldPath : QuotePath(change.OldPath, quote);
+                        context.Write($"R{score:000}{separator}{oldPath}{separator}");
+                    }
+                    else
+                    {
+                        var code = change.Status switch
+                        {
+                            ChangeKind.Added => 'A',
+                            ChangeKind.Deleted => 'D',
+                            ChangeKind.TypeChanged => 'T',
+                            ChangeKind.Conflicted => 'U',
+                            _ => 'M',
+                        };
+                        context.Write($"{code}{separator}");
+                    }
+                }
+                context.Write(nul ? change.Path + "\0" : QuotePath(change.Path, quote) + "\n");
             }
             return 0;
         }
@@ -131,6 +141,23 @@ internal static partial class GitCommands
             WriteStat(context, repository, patch, quote, staged);
             return 0;
         }
+        if (output == DiffOutput.NumStat)
+        {
+            foreach (var change in patch.OrderBy(c => c.Path, StringComparer.Ordinal))
+            {
+                context.Token.ThrowIfCancellationRequested();
+                context.Write(change.IsBinaryComparison ? "-\t-\t" : $"{change.LinesAdded}\t{change.LinesDeleted}\t");
+                if (change.Status == ChangeKind.Renamed)
+                {
+                    context.Write(nul ? $"\0{change.OldPath}\0{change.Path}\0" : RenameLabel(change.OldPath, change.Path, quote) + "\n");
+                }
+                else
+                {
+                    context.Write(nul ? change.Path + "\0" : QuotePath(change.Path, quote) + "\n");
+                }
+            }
+            return 0;
+        }
         var width = AbbreviationLength(repository);
         foreach (var change in patch)
         {
@@ -138,6 +165,26 @@ internal static partial class GitCommands
             WritePatch(context, repository, change, width);
         }
         return 0;
+    }
+
+    private static string RenameLabel(string oldPath, string newPath, bool quote)
+    {
+        var oldName = QuotePath(oldPath, quote);
+        var newName = QuotePath(newPath, quote);
+        if (oldName != oldPath || newName != newPath) return $"{oldName} => {newName}";
+        var common = Math.Min(oldPath.Length, newPath.Length);
+        var prefix = 0;
+        for (var i = 0; i < common && oldPath[i] == newPath[i]; i++)
+        {
+            if (oldPath[i] == '/') prefix = i + 1;
+        }
+        var suffix = 0;
+        for (var i = 1; i <= common - prefix && oldPath[^i] == newPath[^i]; i++)
+        {
+            if (oldPath[^i] == '/') suffix = i;
+        }
+        if (prefix == 0 && suffix == 0) return $"{oldPath} => {newPath}";
+        return $"{oldPath[..prefix]}{{{oldPath[prefix..^suffix]} => {newPath[prefix..^suffix]}}}{newPath[^suffix..]}";
     }
 
     private static void WritePatch(ShellContext context, Repository repository, PatchEntryChanges change, int width)
@@ -175,8 +222,8 @@ internal static partial class GitCommands
     {
         var rows = patch.Select(change =>
         {
-            var name = change.Status == ChangeKind.Renamed ? $"{change.OldPath} => {change.Path}" : change.Path;
-            return (Name: QuotePath(name, quote), Change: change);
+            var name = change.Status == ChangeKind.Renamed ? RenameLabel(change.OldPath, change.Path, quote) : QuotePath(change.Path, quote);
+            return (Name: name, Change: change);
         }).ToArray();
         if (rows.Length == 0) return;
         var nameWidth = rows.Max(r => r.Name.Length);

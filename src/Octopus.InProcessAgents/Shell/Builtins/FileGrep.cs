@@ -22,6 +22,12 @@ internal static partial class FileCommands
 
     private static ShellCommand? PlanGrep(string[] args)
     {
+        if (ParseGrep(args, pipe: false) is not { } search) return null;
+        return ReadFile(args, (context, file) => search.Run(context, file, args[^1]));
+    }
+
+    internal static Grep? ParseGrep(string[] args, bool pipe)
+    {
         var flags = new HashSet<char>();
         var index = 1;
         while (index < args.Length && args[index].StartsWith('-') && args[index] != "--")
@@ -37,14 +43,21 @@ internal static partial class FileCommands
         if (endOptions) index++;
         if (index >= args.Length) return null;
         var pattern = args[index++];
-        if (!flags.Contains('F') && pattern.AsSpan().ContainsAny(RegexSyntax)) return null;
-        if (endOptions ? index != args.Length - 1 || args[^1] is "" or "-" : !HasFile(args, index)) return null;
+        var regex = !flags.Contains('F') && pattern.AsSpan().ContainsAny(RegexSyntax);
+        if (regex && (args[0] != "rg" || !SearchCommands.SupportsRegex(pattern))) return null;
+        if (pipe)
+        {
+            if (index != args.Length) return null;
+        }
+        else if (endOptions ? index != args.Length - 1 || args[^1] is "" or "-" : !HasFile(args, index))
+        {
+            return null;
+        }
         var comparison = flags.Contains('i') ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
-        var search = new Grep(pattern, comparison, flags.Contains('v'), flags.Contains('n'), flags.Contains('c'), flags.Contains('q'));
-        return ReadFile(args, (context, file) => search.Run(context, file, args[^1]));
+        return new(pattern, comparison, flags.Contains('v'), flags.Contains('n'), flags.Contains('c'), flags.Contains('q'), regex);
     }
 
-    private sealed record Grep(string Pattern, StringComparison Comparison, bool Invert, bool Numbers, bool CountOnly, bool Quiet)
+    internal sealed record Grep(string Pattern, StringComparison Comparison, bool Invert, bool Numbers, bool CountOnly, bool Quiet, bool Regex)
     {
         internal int Run(ShellContext context, FileStream file, string name)
         {

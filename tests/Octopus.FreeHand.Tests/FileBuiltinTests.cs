@@ -73,7 +73,7 @@ public sealed class FileBuiltinTests : IDisposable
     }
 
     [Theory]
-    [InlineData("ls -l")]
+    [InlineData("ls -lR")]
     [InlineData("ls a b")]
     [InlineData("cat")]
     [InlineData("cat -")]

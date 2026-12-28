@@ -24,10 +24,40 @@ public sealed class GitCommandTests : IDisposable
     [InlineData("git status --short")]
     [InlineData("git status --porcelain")]
     [InlineData("git status --porcelain=v1 -z")]
+    [InlineData("git status --porcelain=v2")]
+    [InlineData("git status --porcelain=v2 --branch -z -uall")]
+    [InlineData("git status --porcelain=2 -b -uno")]
+    [InlineData("git status --short -- nested")]
+    [InlineData("git status --short -- 'a file.txt' new.txt")]
+    [InlineData("git status --porcelain=v2 -- 'a file.txt'")]
+    [InlineData("git status --porcelain=v2 -s -- nested/")]
+    [InlineData("git status --porcelain=2 -sb -- nested/.")]
+    [InlineData("git status -bs --porcelain=v2 -- nested/")]
+    [InlineData("git -C nested status --porcelain --short -- sub.txt")]
+    [InlineData("git -C nested status --porcelain=v2 -z -s -- sub.txt")]
+    [InlineData("git status --porcelain -- missing")]
+    [InlineData("git --no-pager status -s")]
+    [InlineData("git -C nested status --short -- sub.txt")]
+    [InlineData("git -C nested status --porcelain=v2 -- .")]
+    [InlineData("git -C nested status --porcelain=v2 -z -- .")]
+    [InlineData("git -C nested --no-pager log -2 --format='%h %s' | head -n 1")]
+    [InlineData("git -C nested log --pretty=format:%h | wc -l")]
+    [InlineData("git -C nested log --format=%h | wc -l")]
+    [InlineData("cd nested && git -C .. diff --numstat -- nested | wc -l")]
     [InlineData("git status -s -uall")]
     [InlineData("git diff")]
     [InlineData("git diff --stat")]
     [InlineData("git diff --name-only")]
+    [InlineData("git diff --name-only -z")]
+    [InlineData("git diff --name-status")]
+    [InlineData("git diff --name-status -z -- 'a file.txt'")]
+    [InlineData("git diff --name-status -- nested/")]
+    [InlineData("git diff --numstat")]
+    [InlineData("git --no-pager diff --numstat --cached -z")]
+    [InlineData("git -C nested --no-pager diff --name-status HEAD -- .")]
+    [InlineData("git diff --name-status --cached")]
+    [InlineData("git diff HEAD --numstat")]
+    [InlineData("git -C nested diff -- sub.txt")]
     [InlineData("git diff --cached")]
     [InlineData("git diff --cached --stat")]
     [InlineData("git diff --staged --name-only")]
@@ -43,6 +73,16 @@ public sealed class GitCommandTests : IDisposable
     [InlineData("git log --oneline -n 1")]
     [InlineData("git log -n2 --oneline")]
     [InlineData("git log --max-count=1 --oneline")]
+    [InlineData("git --no-pager log -1 --format=%H")]
+    [InlineData("git -C nested log --pretty=format:'%h %an %ae %ad %s' --date=short")]
+    [InlineData("git log --format='%H%x09%h%x09%P%x09%p%x09%T%x09%t%x1f%s%n%%'")]
+    [InlineData("git log --format='%an|%ae|%al|%ad|%at|%ai|%aI|%as'")]
+    [InlineData("git log --pretty=tformat:'%cn|%ce|%cl|%cd|%ct|%ci|%cI|%cs' --date=iso")]
+    [InlineData("git log --pretty=format:'%s%n%b'")]
+    [InlineData("git log --format='%B'")]
+    [InlineData("git log -1 --date=iso-strict")]
+    [InlineData("git -P -C nested -C .. branch --show-current")]
+    [InlineData("git -C nested rev-parse --show-toplevel")]
     [InlineData("git branch --show-current")]
     [InlineData("git rev-parse HEAD")]
     [InlineData("git rev-parse --short HEAD")]
@@ -51,6 +91,12 @@ public sealed class GitCommandTests : IDisposable
     [InlineData("git rev-parse --show-toplevel")]
     [InlineData("git ls-files")]
     [InlineData("git ls-files -z")]
+    [InlineData("git ls-files -- 'a file.txt' nested")]
+    [InlineData("git ls-files -- nested/")]
+    [InlineData("git -C nested ls-files -- sub.txt")]
+    [InlineData("git -C nested ls-files --full-name -- .")]
+    [InlineData("git -C nested ls-files -- ../new.txt")]
+    [InlineData("git -C nested ls-files -- ./")]
     public async Task ReadOnlyCommandsMatchGit(string command)
     {
         CreateRepository();
@@ -89,6 +135,7 @@ public sealed class GitCommandTests : IDisposable
         }
         Assert.Empty((await BuiltinTest.RunAsync(_root, "git branch --show-current", token)).Output);
         Assert.Equal("HEAD", (await BuiltinTest.RunAsync(_root, "git rev-parse --abbrev-ref HEAD", token)).Output);
+        await AssertMatchesGitAsync("git status --porcelain=v2 -b", _root, token);
     }
 
     [Fact]
@@ -98,6 +145,12 @@ public sealed class GitCommandTests : IDisposable
         Assert.Equal(BashStatus.Failed, result.Status);
         Assert.Equal(128, result.ExitCode);
         Assert.Contains("not a git repository", result.Output, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task GitDiagnosticsBypassPipedFilters()
+    {
+        await AssertMatchesGitAsync("git status --porcelain=v2 | wc -l", _root, TestContext.Current.CancellationToken);
     }
 
     [Fact]
@@ -158,6 +211,7 @@ public sealed class GitCommandTests : IDisposable
             Write("same", "two\n");
         }
         await AssertMatchesGitAsync("git status -s", _root, TestContext.Current.CancellationToken);
+        await AssertMatchesGitAsync("git status --porcelain=v2", _root, TestContext.Current.CancellationToken);
     }
 
     [Theory]
@@ -213,11 +267,34 @@ public sealed class GitCommandTests : IDisposable
         await AssertMatchesGitAsync("git rev-parse --show-toplevel", linked, token);
         await AssertMatchesGitAsync("git status", linked, token);
         await AssertMatchesGitAsync("git ls-files", linked, token);
+        await AssertMatchesGitAsync("git -C linked --no-pager status --porcelain=v2 --branch", _root, token);
+    }
+
+    [Theory]
+    [InlineData("git diff --cached --numstat")]
+    [InlineData("git diff --cached --name-status")]
+    [InlineData("git status --porcelain=v2 -b")]
+    public async Task DirectoryRenameKeepsPathAndSimilarityDetails(string command)
+    {
+        _ = Repository.Init(_root);
+        using (var repository = new Repository(_root))
+        {
+            repository.Config.Set("core.autocrlf", false);
+            Directory.CreateDirectory(Path.Combine(_root, "group"));
+            Write("group/old", "line 1\nline 2\nline 3\nline 4\n");
+            CommitFile(repository, "group/old", "Add file");
+            File.Move(Path.Combine(_root, "group/old"), Path.Combine(_root, "group/new"));
+            Write("group/new", "line 1\nline 2\nline 3\nchange\n");
+            Commands.Stage(repository, ["group/old", "group/new"]);
+        }
+        await AssertMatchesGitAsync(command, _root, TestContext.Current.CancellationToken);
     }
 
     [Theory]
     [InlineData("git status")]
     [InlineData("git status -sb")]
+    [InlineData("git status --porcelain=v2 --branch")]
+    [InlineData("git status --porcelain=v2 -z")]
     [InlineData("git diff --cached")]
     [InlineData("git diff --cached --stat")]
     [InlineData("git diff --cached --name-only")]
@@ -238,6 +315,14 @@ public sealed class GitCommandTests : IDisposable
     [Theory]
     [InlineData("git status")]
     [InlineData("git status -s")]
+    [InlineData("git status --porcelain=v2")]
+    [InlineData("git status --porcelain=v2 -z")]
+    [InlineData("git diff --name-status")]
+    [InlineData("git diff --name-status --cached")]
+    [InlineData("git diff --name-status --cached -z")]
+    [InlineData("git diff --numstat")]
+    [InlineData("git diff --numstat --cached")]
+    [InlineData("git diff --numstat --cached -z")]
     [InlineData("git diff --stat")]
     [InlineData("git diff --cached --stat")]
     public async Task DeletionRenameAndBinaryChangesMatchGit(string command)
@@ -261,9 +346,40 @@ public sealed class GitCommandTests : IDisposable
     }
 
     [Theory]
+    [InlineData("git -C .git status --porcelain=v2")]
+    [InlineData("git -C .git diff --name-status")]
+    [InlineData("git -C .git diff --cached --name-status -- new.txt")]
+    [InlineData("git -C .git ls-files -- new.txt")]
+    public async Task MetadataDirectoryDoesNotActAsAWorkTree(string command)
+    {
+        CreateRepository();
+        await AssertMatchesGitAsync(command, _root, TestContext.Current.CancellationToken);
+    }
+
+    [Theory]
+    [InlineData("git ls-files -- new.txt/")]
+    [InlineData("git -C nested ls-files -- sub.txt/.")]
+    [InlineData("git status -s -- nested/sub.txt/")]
+    [InlineData("git diff --name-status -- 'a file.txt/'")]
+    [InlineData("git diff --numstat -- nested/sub.txt/.")]
+    public void DirectoryOnlyPathspecCannotMatchAnOrdinaryFile(string command)
+    {
+        CreateRepository();
+        Assert.Null(ShellBuiltins.TryPlan(command, _root));
+    }
+
+    [Theory]
     [InlineData("git add .")]
     [InlineData("git branch new-branch")]
-    [InlineData("git status --porcelain=v2")]
+    [InlineData("git status --porcelain=v3")]
+    [InlineData("git status --short -- '*.json'")]
+    [InlineData("git ls-files -- ':!file'")]
+    [InlineData("git log --pretty=format:'%d %s'")]
+    [InlineData("git log --format='%ar'")]
+    [InlineData("git log --format='%h' --date=relative")]
+    [InlineData("git diff --name-status --stat")]
+    [InlineData("git --no-pager -C . add file")]
+    [InlineData("git -C missing-directory status")]
     [InlineData("git rev-parse HEAD~1")]
     [InlineData("git log --graph")]
     [InlineData("git diff HEAD~1")]
