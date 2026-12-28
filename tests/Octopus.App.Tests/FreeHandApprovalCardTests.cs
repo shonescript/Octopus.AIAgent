@@ -19,7 +19,7 @@ public sealed class FreeHandApprovalCardTests
         using var bridge = new AwAgentTurnBridge(state) { AutoApproveToolCall = static _ => true };
         state.Composer.SelectPermission("bypassPermissions");
         var request = Request();
-        var first = bridge.HandleFreeHandPermissionAsync(request, false, ct);
+        var first = bridge.HandleInProcessPermissionAsync(request, false, ct);
         var card = Assert.Single(bridge.PendingApprovals);
         Assert.Equal(request.ToolCall.Command, card.ToolArguments);
         Assert.Equal(request.ActionDetail, card.Description);
@@ -40,15 +40,15 @@ public sealed class FreeHandApprovalCardTests
         Assert.False(first.IsCompleted);
         card.OnSelectActionOption(card, "no");
         card.OnSelectActionOption(card, "yes");
-        Assert.Equal(new FreeHandCardDecision("no", FreeHandDecisionSource.User), await first);
+        Assert.Equal(new InProcessCardDecision("no", InProcessDecisionSource.User), await first);
         Assert.Equal("Reject once", card.ResolutionText);
 
-        var second = bridge.HandleFreeHandPermissionAsync(Request(), false, ct);
+        var second = bridge.HandleInProcessPermissionAsync(Request(), false, ct);
         var next = Assert.Single(bridge.PendingApprovals);
         card.OnSelectActionOption(card, "yes");
         Assert.False(second.IsCompleted);
         Assert.True(bridge.TryApprove(next.Id));
-        Assert.Equal(new FreeHandCardDecision("yes", FreeHandDecisionSource.User), await second);
+        Assert.Equal(new InProcessCardDecision("yes", InProcessDecisionSource.User), await second);
         Assert.Empty(bridge.PendingApprovals);
     }
 
@@ -58,23 +58,23 @@ public sealed class FreeHandApprovalCardTests
         var ct = TestContext.Current.CancellationToken;
         using var app = AwTestApp.Fresh();
         using var bridge = new AwAgentTurnBridge(new()) { AutoApproveToolCall = static _ => true };
-        var automatic = await bridge.HandleFreeHandPermissionAsync(Request(), true, ct);
-        Assert.Equal(new FreeHandCardDecision("yes", FreeHandDecisionSource.Full), automatic);
+        var automatic = await bridge.HandleInProcessPermissionAsync(Request(), true, ct);
+        Assert.Equal(new InProcessCardDecision("yes", InProcessDecisionSource.Full), automatic);
         Assert.Empty(bridge.PendingApprovals);
         Assert.Equal("yes", await bridge.HandlePermissionRequestAsync(Request(), ct));
 
         bridge.EvaluateToolMiddlewareBeforeAsync = static (_, _) => Task.FromResult(new AwPluginToolVerdict("deny", "blocked", "guard"));
-        var denied = await bridge.HandleFreeHandPermissionAsync(Request(), true, ct);
-        Assert.Equal(new FreeHandCardDecision("no", FreeHandDecisionSource.Plugin), denied);
+        var denied = await bridge.HandleInProcessPermissionAsync(Request(), true, ct);
+        Assert.Equal(new InProcessCardDecision("no", InProcessDecisionSource.Plugin), denied);
         Assert.Equal("no", await bridge.HandlePermissionRequestAsync(Request(), ct));
         Assert.Empty(bridge.PendingApprovals);
 
         bridge.EvaluateToolMiddlewareBeforeAsync = static (_, _) => Task.FromResult(new AwPluginToolVerdict("ask", "review", "guard"));
-        var manual = bridge.HandleFreeHandPermissionAsync(Request(), true, ct);
+        var manual = bridge.HandleInProcessPermissionAsync(Request(), true, ct);
         var card = Assert.Single(bridge.PendingApprovals);
         Assert.Contains("review", card.WarningMessage);
         Assert.True(bridge.TryApprove(card.Id));
-        Assert.Equal(new FreeHandCardDecision("yes", FreeHandDecisionSource.User), await manual);
+        Assert.Equal(new InProcessCardDecision("yes", InProcessDecisionSource.User), await manual);
     }
 
     [Fact]
@@ -83,22 +83,22 @@ public sealed class FreeHandApprovalCardTests
         var ct = TestContext.Current.CancellationToken;
         using var app = AwTestApp.Fresh();
         using var bridge = new AwAgentTurnBridge(new()) { ApprovalTimeout = TimeSpan.FromMilliseconds(50) };
-        var timeout = await bridge.HandleFreeHandPermissionAsync(Request(), false, ct);
-        Assert.Equal(new FreeHandCardDecision(null, FreeHandDecisionSource.Timeout), timeout);
+        var timeout = await bridge.HandleInProcessPermissionAsync(Request(), false, ct);
+        Assert.Equal(new InProcessCardDecision(null, InProcessDecisionSource.Timeout), timeout);
         Assert.Empty(bridge.PendingApprovals);
 
         bridge.ApprovalTimeout = TimeSpan.FromMinutes(10);
         using var stop = CancellationTokenSource.CreateLinkedTokenSource(ct);
-        var cancelled = bridge.HandleFreeHandPermissionAsync(Request(), false, stop.Token);
+        var cancelled = bridge.HandleInProcessPermissionAsync(Request(), false, stop.Token);
         var card = Assert.Single(bridge.PendingApprovals);
         await stop.CancelAsync();
         card.OnApprove?.Invoke(card);
-        Assert.Equal(new FreeHandCardDecision(null, FreeHandDecisionSource.Cancelled), await cancelled);
+        Assert.Equal(new InProcessCardDecision(null, InProcessDecisionSource.Cancelled), await cancelled);
         Assert.Empty(bridge.PendingApprovals);
 
-        var closed = bridge.HandleFreeHandPermissionAsync(Request(), false, ct);
+        var closed = bridge.HandleInProcessPermissionAsync(Request(), false, ct);
         bridge.CancelAllPendingApprovals();
-        Assert.Equal(new FreeHandCardDecision(null, FreeHandDecisionSource.Cancelled), await closed);
+        Assert.Equal(new InProcessCardDecision(null, InProcessDecisionSource.Cancelled), await closed);
         Assert.Empty(bridge.PendingApprovals);
     }
 

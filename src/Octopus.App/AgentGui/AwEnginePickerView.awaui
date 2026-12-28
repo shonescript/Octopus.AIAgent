@@ -3,7 +3,7 @@
 @using AwAUI.Platform
 @using ArcButton = global::AwA.Arc.Button
 @using Octopus.App.Localization
-@using Octopus.App.AgentGui.FreeHand
+@using Octopus.App.AgentGui.InProcess
 
 <div class="aw-engine-picker" data-slot="engine-picker-view">
     <!-- Section 1: Frameless top search bar with ONLY a subtle bottom hairline divider -->
@@ -108,7 +108,7 @@
     </div>
 
     <!-- Section 2b: Compact horizontal backend selector strip when >= 2 accounts / providers exist -->
-    @if (!State.IsFavoritesMode && State.Backends.Count >= (FreeHandDefinition.IsFreeHand(State.SelectedEngineId) ? 1 : 2))
+    @if (!State.IsFavoritesMode && State.Backends.Count >= (InProcessAgent.IsBuiltIn(State.SelectedEngineId) ? 1 : 2))
     {
         <div class="aw-engine-backends-bar" data-slot="engine-picker-backends">
             @foreach (var backend in State.Backends)

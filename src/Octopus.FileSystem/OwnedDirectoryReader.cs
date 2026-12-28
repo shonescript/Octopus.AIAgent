@@ -1,6 +1,7 @@
 using System.Runtime.InteropServices;
 using System.Text;
 using Microsoft.Win32.SafeHandles;
+using Octopus.Platform;
 
 namespace Octopus.FileSystem;
 
@@ -45,6 +46,20 @@ public sealed class OwnedDirectoryReader : IDisposable
         && ((OperatingSystem.IsMacOS()
                 && RuntimeInformation.ProcessArchitecture is Architecture.Arm64 or Architecture.X64)
             || (OperatingSystem.IsLinux() && RuntimeInformation.ProcessArchitecture is Architecture.X64 or Architecture.Arm64));
+
+    /// <summary>Identifies a regular file and its last metadata change on the open handle, without consuming the file.</summary>
+    public static string? GetFileVersion(SafeFileHandle handle)
+    {
+        if (handle.IsClosed || handle.IsInvalid) return null;
+        if (!IsSupported) return WindowsFileVersion.Read(handle);
+        if (!TryFstat(handle, out var stat) || (stat.Mode & FileTypeMask) != RegularFileType
+            || stat.Identity.Node == 0 || (stat.ChangedSeconds == 0 && stat.ChangedNanoseconds == 0))
+        {
+            return null;
+        }
+        return FormattableString.Invariant(
+            $"{stat.Identity.Device}/{stat.Identity.Node}/{stat.Size}/{stat.ChangedSeconds}/{stat.ChangedNanoseconds}");
+    }
 
     public static bool TryOpen(string fullPath, out OwnedDirectoryReader? reader, out string error)
     {

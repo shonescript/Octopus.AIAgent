@@ -1,3 +1,4 @@
+using System.Text.Json;
 using static Octopus.FreeHand.Tests.LocalSseFixture;
 
 namespace Octopus.FreeHand.Tests;
@@ -7,6 +8,26 @@ public sealed partial class FreeHandLoopTests
     private readonly FreeHandLoop _loop = new();
     private readonly FreeHandTurn _turn = new("session", Guid.NewGuid(), "test-model", "你好", ["a b/中文.txt"]);
     private readonly RecordingHost _host = new();
+
+    [Fact]
+    public async Task SharedEngineDoesNotEnableExtensionToolsOrContextInFreeHand()
+    {
+        var turn = _turn with
+        {
+            AdditionalInstructions = "EXTRA_CONTEXT",
+            Tools = [new("load_skill", "extra tool", JsonElement.Parse("""{"type":"object"}"""), "test")],
+            TaskMemory = static _ => "CHECKPOINT",
+        };
+        await using var server = new LocalSseFixture(Call(name: "load_skill", arguments: "{}") + Finish("tool_calls"));
+        await Assert.ThrowsAsync<InvalidDataException>(() =>
+            _loop.RunAsync(server.Endpoint, null, turn, _host, TestContext.Current.CancellationToken));
+        var body = Assert.Single(server.Requests);
+        Assert.DoesNotContain("EXTRA_CONTEXT", body.GetRawText());
+        Assert.DoesNotContain("CHECKPOINT", body.GetRawText());
+        var tool = Assert.Single(body.GetProperty("tools").EnumerateArray());
+        Assert.Equal("bash", tool.GetProperty("function").GetProperty("name").GetString());
+        Assert.Empty(_host.Requests);
+    }
 
     [Fact]
     public async Task ChatStreamsChineseDeltasAndCountsUsageSnapshotOnce()

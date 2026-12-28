@@ -117,6 +117,7 @@
         <ProjectReference Include="../Octopus.Agents/Octopus.Agents.csproj" />
         <ProjectReference Include="../Octopus.Acp/Octopus.Acp.csproj" />
         <ProjectReference Include="../Octopus.FileSystem/Octopus.FileSystem.csproj" />
+        <ProjectReference Include="../Octopus.AiAgent/Octopus.AiAgent.csproj" />
         <ProjectReference Include="../Octopus.FreeHand/Octopus.FreeHand.csproj" />
         <ProjectReference Include="../Octopus.Git/Octopus.Git.csproj" />
         <ProjectReference Include="../Octopus.Ssh/Octopus.Ssh.csproj" />

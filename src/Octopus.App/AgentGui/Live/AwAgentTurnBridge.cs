@@ -8,7 +8,7 @@ using Octopus.Acp.Client;
 using Octopus.Acp.Protocol;
 using Octopus.Agents.Sessions;
 using Octopus.App.Activity;
-using Octopus.App.AgentGui.FreeHand;
+using Octopus.App.AgentGui.InProcess;
 using Octopus.App.Common.Icons;
 using Octopus.App.Localization;
 using Octopus.App.Platform;
@@ -20,7 +20,7 @@ using StreamMark.AwAUI.Extensions;
 
 namespace Octopus.App.AgentGui.Live;
 
-internal enum FreeHandDecisionSource
+internal enum InProcessDecisionSource
 {
     User,
     Full,
@@ -29,7 +29,7 @@ internal enum FreeHandDecisionSource
     Cancelled,
 }
 
-internal sealed record FreeHandCardDecision(string? OptionId, FreeHandDecisionSource Source);
+internal sealed record InProcessCardDecision(string? OptionId, InProcessDecisionSource Source);
 
 /// <summary>Tracks how the current timeline messages were populated so late ACP replays never duplicate or wipe history.</summary>
 public enum AwTimelineHydrationSource
@@ -466,7 +466,7 @@ public sealed class AwAgentTurnBridge : IDisposable
             Telemetry?.StopTurn();
             _autonomousTurnTaskIds.Clear();
             StopBackgroundWorkOnUi();
-            if (_state.Messages.Count == 0) _backgroundShells.ClearFreeHandJobs();
+            if (_state.Messages.Count == 0) _backgroundShells.ClearInProcessJobs();
             _subagents.Reset();
             _spilledToolOutputIds.Clear();
             _activeAssistantItem = null;
@@ -530,7 +530,7 @@ public sealed class AwAgentTurnBridge : IDisposable
     /// </summary>
     public void FinishHistoryReplay(long generation, bool discard = false) => FinishHistoryReplay(generation, discard, null);
 
-    internal void FinishHistoryReplay(long generation, bool discard, FreeHandReplay? replay)
+    internal void FinishHistoryReplay(long generation, bool discard, InProcessReplay? replay)
     {
         List<AcpRuntimeEvent>? events = null;
         var replaceExisting = false;
@@ -583,7 +583,7 @@ public sealed class AwAgentTurnBridge : IDisposable
             _replayAssistantItem = null;
             _latestSessionCursorId = null;
             _state.Messages.Clear();
-            _backgroundShells.ClearFreeHandJobs();
+            _backgroundShells.ClearInProcessJobs();
             _state.ActivityTray.WorkflowTasks.Clear();
             _state.ActivityTray.NotifyDerivedChanged();
             _impactedDiffStats.Clear();
@@ -1125,75 +1125,80 @@ public sealed class AwAgentTurnBridge : IDisposable
                 ApplyCommandsOnUi(commands);
             }
 
-            _state.SessionMcpServers.Clear();
-            var attachedNames = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-            if (start.McpAttachments.Count > 0)
-            {
-                foreach (var mcp in start.McpAttachments)
-                {
-                    var stateText = mcp.State switch
-                    {
-                        AcpMcpAttachmentState.Loaded => "loaded",
-                        AcpMcpAttachmentState.FailedAndDropped => "failed",
-                        _ => "skipped",
-                    };
-                    var transport = !string.IsNullOrWhiteSpace(mcp.EffectiveTransport)
-                        ? mcp.EffectiveTransport
-                        : mcp.RequestedTransport;
-                    var isBuiltIn = IsBuiltInSessionMcp(mcp.Name);
-                    attachedNames.Add(mcp.Name);
-                    _state.SessionMcpServers.Add(new AwSessionMcpItem(
-                        Name: mcp.Name,
-                        Transport: transport,
-                        State: stateText,
-                        Reason: mcp.Reason,
-                        IsEnabled: true,
-                        IsToggleable: !isBuiltIn,
-                        IsBuiltIn: isBuiltIn));
-                }
-
-                _state.McpServerCount = start.McpAttachments.Count(static m => m.State == AcpMcpAttachmentState.Loaded);
-                _state.HasMcpIssues = start.McpAttachments.Any(static m => m.State != AcpMcpAttachmentState.Loaded);
-            }
-            else
-            {
-                _state.McpServerCount = 0;
-                _state.HasMcpIssues = false;
-            }
-
-            // Keep candidate MCP servers that are disabled for this session visible so users can re-enable them (#529).
-            if (CandidateMcpServersProvider is { } candidateProvider)
-            {
-                var disabledReason = AppLangResources.CurrentLanguage.StartsWith("zh", StringComparison.OrdinalIgnoreCase)
-                    ? "已在当前会话禁用"
-                    : "Disabled in this session";
-                foreach (var candidate in candidateProvider())
-                {
-                    if (string.IsNullOrWhiteSpace(candidate.Name)
-                        || IsBuiltInSessionMcp(candidate.Name)
-                        || !attachedNames.Add(candidate.Name))
-                    {
-                        continue;
-                    }
-
-                    _state.SessionMcpServers.Add(new AwSessionMcpItem(
-                        Name: candidate.Name,
-                        Transport: string.IsNullOrWhiteSpace(candidate.Transport) ? "stdio" : candidate.Transport,
-                        State: "disabled",
-                        Reason: disabledReason,
-                        IsEnabled: false,
-                        IsToggleable: true,
-                        IsBuiltIn: false));
-                }
-            }
-
-            _state.HasPendingSessionMcpChanges = false;
+            if (!_state.Composer.IsAiAgent) ApplyMcpAttachments(start);
 
             _state.ErrorBanner = null;
             _state.IsAuthRequired = false;
             _state.IsConnecting = false;
             _state.StatusText = AppLangResources.Get(AppLangResourceKind.AgentGuiStatusReady);
         });
+    }
+
+    private void ApplyMcpAttachments(AcpSessionStartResult start)
+    {
+        _state.SessionMcpServers.Clear();
+        var attachedNames = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        if (start.McpAttachments.Count > 0)
+        {
+            foreach (var mcp in start.McpAttachments)
+            {
+                var stateText = mcp.State switch
+                {
+                    AcpMcpAttachmentState.Loaded => "loaded",
+                    AcpMcpAttachmentState.FailedAndDropped => "failed",
+                    _ => "skipped",
+                };
+                var transport = !string.IsNullOrWhiteSpace(mcp.EffectiveTransport)
+                    ? mcp.EffectiveTransport
+                    : mcp.RequestedTransport;
+                var isBuiltIn = IsBuiltInSessionMcp(mcp.Name);
+                attachedNames.Add(mcp.Name);
+                _state.SessionMcpServers.Add(new AwSessionMcpItem(
+                    Name: mcp.Name,
+                    Transport: transport,
+                    State: stateText,
+                    Reason: mcp.Reason,
+                    IsEnabled: true,
+                    IsToggleable: !isBuiltIn,
+                    IsBuiltIn: isBuiltIn));
+            }
+
+            _state.McpServerCount = start.McpAttachments.Count(static m => m.State == AcpMcpAttachmentState.Loaded);
+            _state.HasMcpIssues = start.McpAttachments.Any(static m => m.State != AcpMcpAttachmentState.Loaded);
+        }
+        else
+        {
+            _state.McpServerCount = 0;
+            _state.HasMcpIssues = false;
+        }
+
+        // Keep candidate MCP servers that are disabled for this session visible so users can re-enable them (#529).
+        if (CandidateMcpServersProvider is { } candidateProvider)
+        {
+            var disabledReason = AppLangResources.CurrentLanguage.StartsWith("zh", StringComparison.OrdinalIgnoreCase)
+                ? "已在当前会话禁用"
+                : "Disabled in this session";
+            foreach (var candidate in candidateProvider())
+            {
+                if (string.IsNullOrWhiteSpace(candidate.Name)
+                    || IsBuiltInSessionMcp(candidate.Name)
+                    || !attachedNames.Add(candidate.Name))
+                {
+                    continue;
+                }
+
+                _state.SessionMcpServers.Add(new AwSessionMcpItem(
+                    Name: candidate.Name,
+                    Transport: string.IsNullOrWhiteSpace(candidate.Transport) ? "stdio" : candidate.Transport,
+                    State: "disabled",
+                    Reason: disabledReason,
+                    IsEnabled: false,
+                    IsToggleable: true,
+                    IsBuiltIn: false));
+            }
+        }
+
+        _state.HasPendingSessionMcpChanges = false;
     }
 
     /// <summary>
@@ -1894,11 +1899,11 @@ public sealed class AwAgentTurnBridge : IDisposable
             }
         }
 
-        var decision = await ShowPermissionCardAsync(request, isPlan, warning, isFreeHand: false, cancellationToken).ConfigureAwait(false);
+        var decision = await ShowPermissionCardAsync(request, isPlan, warning, isInProcess: false, cancellationToken).ConfigureAwait(false);
         return decision.OptionId;
     }
 
-    internal async Task<FreeHandCardDecision> HandleFreeHandPermissionAsync(
+    internal async Task<InProcessCardDecision> HandleInProcessPermissionAsync(
         AcpPermissionRequest request, bool fullAccess, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(request);
@@ -1909,24 +1914,24 @@ public sealed class AwAgentTurnBridge : IDisposable
             || request.Options.FirstOrDefault(static o => o.Kind == "reject_once")?.OptionId is not { Length: > 0 } reject
             || allow == reject)
         {
-            return new(null, FreeHandDecisionSource.Cancelled);
+            return new(null, InProcessDecisionSource.Cancelled);
         }
 
         try
         {
             var (denied, warning) = await EvaluatePermissionMiddlewareAsync(request, isPlan: false, cancellationToken).ConfigureAwait(false);
-            if (_disposed || cancellationToken.IsCancellationRequested) return new(null, FreeHandDecisionSource.Cancelled);
-            if (denied) return new(reject, FreeHandDecisionSource.Plugin);
+            if (_disposed || cancellationToken.IsCancellationRequested) return new(null, InProcessDecisionSource.Cancelled);
+            if (denied) return new(reject, InProcessDecisionSource.Plugin);
             if (fullAccess && !request.RequireManualApproval && string.IsNullOrWhiteSpace(warning))
             {
-                return new(allow, FreeHandDecisionSource.Full);
+                return new(allow, InProcessDecisionSource.Full);
             }
 
-            return await ShowPermissionCardAsync(request, isPlan: false, warning, isFreeHand: true, cancellationToken).ConfigureAwait(false);
+            return await ShowPermissionCardAsync(request, isPlan: false, warning, isInProcess: true, cancellationToken).ConfigureAwait(false);
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
         {
-            return new(null, FreeHandDecisionSource.Cancelled);
+            return new(null, InProcessDecisionSource.Cancelled);
         }
     }
 
@@ -1959,12 +1964,12 @@ public sealed class AwAgentTurnBridge : IDisposable
         return (false, string.IsNullOrWhiteSpace(request.WarningMessage) ? reasonText : $"{request.WarningMessage}\n{reasonText}");
     }
 
-    private async Task<FreeHandCardDecision> ShowPermissionCardAsync(
-        AcpPermissionRequest request, bool isPlan, string? middlewareWarning, bool isFreeHand, CancellationToken cancellationToken)
+    private async Task<InProcessCardDecision> ShowPermissionCardAsync(
+        AcpPermissionRequest request, bool isPlan, string? middlewareWarning, bool isInProcess, CancellationToken cancellationToken)
     {
         var toolLabel = PermissionToolLabel(request.ToolCall);
         var cardId = string.IsNullOrWhiteSpace(request.RequestId) ? NextId("approval") : request.RequestId;
-        var tcs = new TaskCompletionSource<FreeHandCardDecision>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var tcs = new TaskCompletionSource<InProcessCardDecision>(TaskCreationOptions.RunContinuationsAsynchronously);
 
         var card = new AwApprovalCardState
         {
@@ -1978,7 +1983,7 @@ public sealed class AwAgentTurnBridge : IDisposable
             ToolName = request.ToolCall.Name ?? request.ToolCall.Title ?? string.Empty,
             ToolArguments = BuildToolArgumentsPreview(request.ToolCall),
             SupportsApproveAlways = !isPlan && request.Options.Any(static o => o.Kind == "allow_always"),
-            HasExplicitRejectOption = isFreeHand,
+            HasExplicitRejectOption = isInProcess,
         };
 
         bool TryResolve(string? optionId, string resolution, string? diagnostic = null)
@@ -1993,7 +1998,7 @@ public sealed class AwAgentTurnBridge : IDisposable
             if (diagnostic is not null) _state.AppendDiagnosticLine(diagnostic);
             CompleteApprovalCard(card, resolution);
             NotifyPostApprovalActivityOnUi();
-            tcs.TrySetResult(new(optionId, FreeHandDecisionSource.User));
+            tcs.TrySetResult(new(optionId, InProcessDecisionSource.User));
             if (!isPlan) _ = DismissResolvedPermissionCardAsync(cardId);
             return true;
         }
@@ -2025,7 +2030,7 @@ public sealed class AwAgentTurnBridge : IDisposable
             card.OnSelectActionOption = (_, optionId) =>
             {
                 var picked = request.Options.FirstOrDefault(o => string.Equals(o.OptionId, optionId, StringComparison.Ordinal));
-                if (isFreeHand && picked is null) return;
+                if (isInProcess && picked is null) return;
                 var resolution = picked is not null && !string.IsNullOrWhiteSpace(picked.Name)
                     ? picked.Name
                     : AppLangResources.Get(AppLangResourceKind.AgentGuiToolDone);
@@ -2037,7 +2042,7 @@ public sealed class AwAgentTurnBridge : IDisposable
         }
 
         card.OnApprove = _ => TryResolve(SelectAllowOptionId(request.Options), AppLangResources.Get(AppLangResourceKind.AgentGuiToolDone));
-        if (!isFreeHand)
+        if (!isInProcess)
         {
             card.OnApproveAlways = _ => TryResolve(SelectAllowAlwaysOptionId(request.Options),
                 AppLangResources.CurrentLanguage.StartsWith("zh", StringComparison.OrdinalIgnoreCase) ? "始终允许" : "Allow always");
@@ -2060,12 +2065,12 @@ public sealed class AwAgentTurnBridge : IDisposable
         }
 
         var chosen = await RunApprovalCardAsync(card, tcs,
-            static timeout => new(null, timeout ? FreeHandDecisionSource.Timeout : FreeHandDecisionSource.Cancelled),
+            static timeout => new(null, timeout ? InProcessDecisionSource.Timeout : InProcessDecisionSource.Cancelled),
             cancellationToken).ConfigureAwait(false);
         if (string.IsNullOrEmpty(chosen.OptionId) && !_disposed)
         {
             void ReportCancellation() => _state.AppendDiagnosticLine($"Permission request for '{toolLabel}' cancelled without a user selection.");
-            if (isFreeHand) PostOnUi(ReportCancellation);
+            if (isInProcess) PostOnUi(ReportCancellation);
             else RunOnUiSync(ReportCancellation);
         }
 
@@ -3484,7 +3489,7 @@ public sealed class AwAgentTurnBridge : IDisposable
     {
         var update = toolEvt.Update;
         // FreeHand presents a separate approval card. Its pending request has not started a process yet.
-        if (_state.Composer.IsFreeHand && update.Status == "pending") return;
+        if (_state.Composer.IsInProcess && update.Status == "pending") return;
         var suppressOrphanTurn = !toolEvt.IsReplay
             && !HasActiveRootTurnOnUi()
             && _activeAssistantItem is null
@@ -3527,7 +3532,7 @@ public sealed class AwAgentTurnBridge : IDisposable
             SyncWorkflowTasksOnUi(update.WorkflowTasks);
         }
 
-        if (!toolEvt.IsReplay && !_state.Composer.IsFreeHand)
+        if (!toolEvt.IsReplay && !_state.Composer.IsInProcess)
         {
             _backgroundShells.TryHandleToolCall(update, HasActiveRootTurnOnUi());
         }
@@ -4024,7 +4029,7 @@ public sealed class AwAgentTurnBridge : IDisposable
         string agentId,
         string agentName,
         string? initialCursorId,
-        FreeHandReplay? replay)
+        InProcessReplay? replay)
     {
         var built = new List<AwTimelineMessageItem>();
         var impactedDiffs = new List<HydratedImpactedDiff>();
@@ -4048,7 +4053,7 @@ public sealed class AwAgentTurnBridge : IDisposable
         string? replayDeltaMessageId = null;
         string? replayDeltaSessionId = null;
         var defaultTimestamp = FormatTimestamp();
-        FreeHandReplayPrompt? prompt = null;
+        InProcessReplayPrompt? prompt = null;
 
         void CommitUser()
         {

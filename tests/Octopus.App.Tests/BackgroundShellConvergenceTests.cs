@@ -26,8 +26,8 @@ public sealed class BackgroundShellConvergenceTests
         var log = Path.Combine(app.Paths.Root, id + ".log");
         File.WriteAllText(log, "hello\n[exited 0]\n");
         var epoch = bridge.BeginUserTurn("watch");
-        tracker.UpdateFreeHandJob(start, log, static () => true);
-        tracker.UpdateFreeHandJob(start, log, static () => true);
+        tracker.UpdateInProcessJob(start, log, static () => true);
+        tracker.UpdateInProcessJob(start, log, static () => true);
         bridge.EndUserTurn(epoch);
         clock.Advance(AwBackgroundShellTracker.DefaultActiveOutputWindow + AwBackgroundShellTracker.DefaultPollInterval);
 
@@ -45,7 +45,7 @@ public sealed class BackgroundShellConvergenceTests
         var next = bridge.BeginUserTurn("next");
         var messageCount = state.Messages.Count;
         File.WriteAllText(log, "final line\n");
-        tracker.UpdateFreeHandJob(start with { Kind = "job", Status = "Failed", ExitCode = 17 }, log, static () => true);
+        tracker.UpdateInProcessJob(start with { Kind = "job", Status = "Failed", ExitCode = 17 }, log, static () => true);
         job = Assert.Single(tray.BackgroundShells);
         Assert.False(job.CanStop);
         Assert.Equal(17, job.ExitCode);
@@ -75,7 +75,7 @@ public sealed class BackgroundShellConvergenceTests
             Command = "watch",
             Status = "TimedOut",
         };
-        tracker.UpdateFreeHandJob(result, log, static () => true);
+        tracker.UpdateInProcessJob(result, log, static () => true);
         var job = Assert.Single(tray.BackgroundShells);
         Assert.True(job.IsFailed);
         Assert.Null(job.ExitCode);
@@ -99,7 +99,7 @@ public sealed class BackgroundShellConvergenceTests
             Command = "watch",
             Status = "Interrupted",
         };
-        tracker.UpdateFreeHandJob(result, null, static () => true);
+        tracker.UpdateInProcessJob(result, null, static () => true);
         var job = Assert.Single(state.ActivityTray.BackgroundShells);
         Assert.False(job.CanStop);
         Assert.True(job.IsFailed);
@@ -116,7 +116,7 @@ public sealed class BackgroundShellConvergenceTests
         }
         Assert.False(tracker.IsPollerRunning);
         bridge.ResetTimeline();
-        tracker.UpdateFreeHandJob(result, null, static () => false);
+        tracker.UpdateInProcessJob(result, null, static () => false);
         Assert.Empty(state.ActivityTray.BackgroundShells);
     }
 

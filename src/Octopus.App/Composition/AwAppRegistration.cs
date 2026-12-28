@@ -6,8 +6,10 @@ using Octopus.Acp.Process;
 using Octopus.Agents;
 using Octopus.Agents.Jobs;
 using Octopus.Agents.Providers;
+using Octopus.AiAgent;
 using Octopus.App.Activity;
-using Octopus.App.AgentGui.FreeHand;
+using Octopus.App.AgentGui.AiAgent;
+using Octopus.App.AgentGui.InProcess;
 using Octopus.App.AgentGui.Live;
 using Octopus.App.Appearance;
 using Octopus.App.Appearance.Overlays;
@@ -45,6 +47,7 @@ using Octopus.Plugins.Jaunt;
 using Octopus.Plugins.Runtime;
 using Octopus.Plugins.Runtime.Modules;
 using Octopus.Plugins.Security;
+using Octopus.Plugins.Skills;
 using Octopus.Plugins.Usage;
 using Octopus.Runtime;
 using Octopus.Runtime.Headless;
@@ -106,6 +109,12 @@ internal static class AwAppRegistration
             sp.GetService<UserHome>()?.Path)));
 
         // Custom agent & skill discovery service (uses registered UserHome so tests stay isolated from real ~/).
+        services.TryAddSingleton<ISkillLibraryService>(static sp => new SkillLibraryService(
+            Path.Combine(sp.GetRequiredService<IAppPaths>().DataDirectory, "skills"), userHomeDirectory: sp.GetService<UserHome>()?.Path));
+        services.TryAddSingleton<AiAgentResources>();
+        services.TryAddSingleton(AiAgentDefinition.Default);
+        services.TryAddSingleton(static sp => new AiAgentLoop(sp.GetRequiredService<AiAgentDefinition>(),
+            sp.GetServices<IAiAgentContextProvider>(), sp.GetServices<IAiAgentToolSource>()));
         services.TryAddSingleton(static sp => new AgentCustomizationService(sp.GetService<UserHome>()?.Path));
 
         // Ensure SSH host catalog honors UserHome so tests stay isolated from real ~/.ssh/config.
@@ -188,12 +197,12 @@ internal static class AwAppRegistration
 
         // Wave 4 live runtime bridges (100% NativeAOT-safe explicit factories, zero reflection).
         services.TryAddSingleton(static sp => new DesktopAgentCatalog(sp.GetRequiredService<IAgentCatalog>()));
-        services.TryAddSingleton(static sp => new FreeHandBackendResolver(
+        services.TryAddSingleton(static sp => new InProcessBackendResolver(
             sp.GetRequiredService<DesktopAgentCatalog>(), sp.GetRequiredService<IModelProviderService>(), sp.GetService<ITeamConfigService>()));
         services.TryAddSingleton<IFreeHandShell>(static _ => new FreeHandShell());
-        services.TryAddSingleton(static sp => new FreeHandSessionFactory(
-            sp.GetRequiredService<IProjectService>(), sp.GetRequiredService<FreeHandBackendResolver>(), sp.GetRequiredService<IAppPaths>(),
-            sp.GetService<IBashLocator>(), sp.GetRequiredService<IFreeHandShell>()));
+        services.TryAddSingleton(static sp => new InProcessSessionFactory(
+            sp.GetRequiredService<IProjectService>(), sp.GetRequiredService<InProcessBackendResolver>(), sp.GetRequiredService<IAppPaths>(),
+            sp.GetService<IBashLocator>(), sp.GetRequiredService<IFreeHandShell>(), sp.GetRequiredService<AiAgentLoop>()));
         services.TryAddSingleton(static sp => new AwAcpAgentTransportFactory(
             sp.GetRequiredService<IAgentCatalog>(),
             sp.GetRequiredService<IAgentScanner>(),
@@ -201,7 +210,7 @@ internal static class AwAppRegistration
             sp.GetRequiredService<AcpLaunchResolver>(),
             sp.GetRequiredService<IAcpSessionFactory>()));
         services.TryAddSingleton<IAwAgentTransportFactory>(static sp => new DesktopAgentTransportFactory(
-            sp.GetRequiredService<AwAcpAgentTransportFactory>(), sp.GetRequiredService<FreeHandSessionFactory>()));
+            sp.GetRequiredService<AwAcpAgentTransportFactory>(), sp.GetRequiredService<InProcessSessionFactory>()));
 
         // Reuse the DI-registered headless PluginManager, catalog, usage/price/config stores, and ChannelsModule
         // (shared directly with BotChannelRuntime) instead of constructing a second isolated 19-module stack.
@@ -372,7 +381,9 @@ internal static class AwAppRegistration
             sp.GetService<ISecretStore>(),
             headlessAcpManager: sp.GetService<HeadlessAcpManager>())
         {
-            FreeHandBackend = sp.GetRequiredService<FreeHandBackendResolver>(),
+            AgentResources = sp.GetRequiredService<AiAgentResources>(),
+            ActiveAiAgent = sp.GetRequiredService<AiAgentLoop>().Definition,
+            InProcessBackend = sp.GetRequiredService<InProcessBackendResolver>(),
         };
 
     private static IReadOnlyList<CollabAvailableAgentInfo> ResolveRemoteDeviceMentionAgents(

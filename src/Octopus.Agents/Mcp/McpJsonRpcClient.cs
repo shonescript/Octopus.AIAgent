@@ -284,31 +284,40 @@ public sealed class McpJsonRpcClient : IMcpClient, IDisposable
         using var _ = await _http.SendAsync(req, ct);
     }
 
-    private static Process StartStdioProcess(McpServerRecord server)
+    internal static ProcessStartInfo StdioStartInfo(McpServerRecord server, string? workingDirectory = null)
     {
-        var rawCommand = server.Command!.Trim();
+        var rawCommand = server.Command?.Trim() ?? throw new InvalidOperationException("Missing MCP command.");
         var mergedPath = BuildEnrichedPath(server.Env);
         var resolvedCommand = ResolveStdioExecutable(rawCommand, mergedPath);
-
-        var psi = new ProcessStartInfo
+        if (workingDirectory is not null && !Path.IsPathFullyQualified(resolvedCommand) && resolvedCommand.AsSpan().IndexOfAny('/', '\\') >= 0)
         {
-            FileName = resolvedCommand,
-            RedirectStandardInput = true,
-            RedirectStandardOutput = true,
-            RedirectStandardError = true,
-            UseShellExecute = false,
-            CreateNoWindow = true,
-            StandardInputEncoding = new UTF8Encoding(false),
-            StandardOutputEncoding = Encoding.UTF8,
-            StandardErrorEncoding = Encoding.UTF8,
-        };
+            resolvedCommand = Path.GetFullPath(resolvedCommand, workingDirectory);
+        }
+
+        var psi = ProcessCommand.Create(resolvedCommand, server.Args);
+        psi.RedirectStandardInput = true;
+        psi.RedirectStandardOutput = true;
+        psi.RedirectStandardError = true;
+        psi.UseShellExecute = false;
+        psi.CreateNoWindow = true;
+        psi.StandardInputEncoding = new UTF8Encoding(false);
+        psi.StandardOutputEncoding = Encoding.UTF8;
+        psi.StandardErrorEncoding = Encoding.UTF8;
+        if (workingDirectory is not null)
+        {
+            psi.WorkingDirectory = workingDirectory;
+            // In-process agents should pass credentials only through this service's explicit environment.
+            foreach (var key in psi.Environment.Keys.ToArray())
+            {
+                if (key.StartsWith("OCTOPUS_", StringComparison.OrdinalIgnoreCase) || McpConfigImporter.IsSensitiveKey(key))
+                {
+                    psi.Environment.Remove(key);
+                }
+            }
+        }
         if (!string.IsNullOrWhiteSpace(mergedPath))
         {
             psi.Environment["PATH"] = mergedPath;
-        }
-        foreach (var arg in server.Args)
-        {
-            psi.ArgumentList.Add(arg);
         }
         foreach (var (k, v) in server.Env)
         {
@@ -317,6 +326,13 @@ public sealed class McpJsonRpcClient : IMcpClient, IDisposable
                 psi.Environment[k.Trim()] = v ?? "";
             }
         }
+        return psi;
+    }
+
+    private static Process StartStdioProcess(McpServerRecord server)
+    {
+        var psi = StdioStartInfo(server);
+        var rawCommand = server.Command;
         try
         {
             var process = Process.Start(psi) ?? throw new InvalidOperationException($"Failed to start '{rawCommand}'.");
@@ -385,8 +401,9 @@ public sealed class McpJsonRpcClient : IMcpClient, IDisposable
             return command;
         }
 
-        var extensions = OperatingSystem.IsWindows()
-            ? new[] { "", ".exe", ".cmd", ".bat", ".com" }
+        // npm installs both a POSIX script without an extension and a Windows command shim.
+        var extensions = OperatingSystem.IsWindows() && !Path.HasExtension(command)
+            ? new[] { ".exe", ".cmd", ".bat", ".com", "" }
             : new[] { "" };
 
         foreach (var dir in searchPath.Split(Path.PathSeparator, StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
@@ -472,7 +489,7 @@ public sealed class McpJsonRpcClient : IMcpClient, IDisposable
         return last ?? throw new InvalidOperationException($"Unrecognized MCP HTTP response: {Truncate(trimmed, 180)}");
     }
 
-    private static JsonObject BuildInitializeRequest(int id) =>
+    internal static JsonObject BuildInitializeRequest(int id) =>
         BuildJsonRpcRequest(id, "initialize", new JsonObject
         {
             ["protocolVersion"] = ProtocolVersion,
@@ -484,7 +501,7 @@ public sealed class McpJsonRpcClient : IMcpClient, IDisposable
             },
         });
 
-    private static JsonObject BuildJsonRpcRequest(int id, string method, JsonObject parameters) => new()
+    internal static JsonObject BuildJsonRpcRequest(int id, string method, JsonObject parameters) => new()
     {
         ["jsonrpc"] = "2.0",
         ["id"] = id,
@@ -524,7 +541,7 @@ public sealed class McpJsonRpcClient : IMcpClient, IDisposable
         return list;
     }
 
-    private static void TryKill(Process process)
+    internal static void TryKill(Process process)
     {
         try
         {

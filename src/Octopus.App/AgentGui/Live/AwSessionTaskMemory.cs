@@ -89,7 +89,7 @@ internal sealed record AwSessionTaskMemory
         if (items.Count > limit) items.RemoveAt(0);
     }
 
-    private static bool IsContinuation(string text) => text.Length <= 40 && text.TrimEnd('.', '!', '。', '！').ToLowerInvariant() is
+    internal static bool IsContinuation(string text) => text.Length <= 40 && text.TrimEnd('.', '!', '。', '！').ToLowerInvariant() is
         "继续" or "请继续" or "继续吧" or "continue" or "please continue" or "go on" or "keep going";
 
     // The actual request often follows pasted logs or code.

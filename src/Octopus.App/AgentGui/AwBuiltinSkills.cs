@@ -1,6 +1,7 @@
 using System.Text;
 using System.Text.RegularExpressions;
 using Octopus.App.Localization;
+using Octopus.Plugins.Skills;
 
 namespace Octopus.App.AgentGui;
 
@@ -22,6 +23,22 @@ public static partial class AwBuiltinSkills
 
     public static string Describe(string skill) => AppLangResources.Get(
         skill == FleetAssets ? AppLangResourceKind.SkillFleetAssetsDescription : AppLangResourceKind.SkillPluginDescription);
+
+    internal static IEnumerable<BundledSkill> Bundled()
+    {
+        foreach (var name in All)
+        {
+            if (DirectoryOf(name) is { } path)
+            {
+                yield return new BundledSkill(name, path, Describe(name), ExtraInstructions(name));
+            }
+        }
+    }
+
+    private static string? ExtraInstructions(string skill) =>
+        skill == FleetAssets && FleetAssetDirectory is { Length: > 0 } assets
+            ? "Save the result as: " + Path.Combine(assets, "<id>", "asset.json")
+            : null;
 
     /// <summary>The folder of a built-in skill, beside the executable or in the macOS bundle; null when it is missing.</summary>
     public static string? DirectoryOf(string skill)
@@ -54,9 +71,9 @@ public static partial class AwBuiltinSkills
 
             _ = prompt.Append("\n\n").Append(Opening).Append(skill)
                 .Append("\" for this message. Read this file first, then follow it:\n").Append(Path.Combine(folder, "SKILL.md"));
-            if (skill == FleetAssets && FleetAssetDirectory is { Length: > 0 } assets)
+            if (ExtraInstructions(skill) is { } instructions)
             {
-                _ = prompt.Append("\nSave the result as: ").Append(Path.Combine(assets, "<id>", "asset.json"));
+                _ = prompt.Append('\n').Append(instructions);
             }
 
             _ = prompt.Append("\n</system-reminder>");

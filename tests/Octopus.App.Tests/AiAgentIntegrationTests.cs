@@ -1,0 +1,405 @@
+using System.Text.Json;
+using Microsoft.Extensions.DependencyInjection;
+using Octopus.Agents;
+using Octopus.Agents.Providers;
+using Octopus.App.AgentGui;
+using Octopus.App.AgentGui.AiAgent;
+using Octopus.App.AgentGui.InProcess;
+using Octopus.App.AgentGui.Live;
+using Octopus.App.Composition;
+using Octopus.App.Plugins.Live;
+using Octopus.Core.Agents;
+using Octopus.Core.Mcp;
+using Octopus.Core.Projects;
+using Octopus.FreeHand.Tests;
+using Octopus.Platform;
+using Xunit;
+using static Octopus.FreeHand.Tests.LocalSseFixture;
+
+namespace Octopus.App.Tests;
+
+public sealed class AiAgentIntegrationTests
+{
+    private const string AgentId = "aiagent";
+
+    [Theory]
+    [InlineData(ProviderProtocol.OpenAIChat)]
+    [InlineData(ProviderProtocol.OpenAIResponses)]
+    public async Task WorktreeUsesSharedResourcesAndApprovalsWithRealBashAndAStatefulMcpService(ProviderProtocol protocol)
+    {
+        var ct = TestContext.Current.CancellationToken;
+        using var host = await StartAsync(ct);
+        var bash = AwAppHost.Get<IBashLocator>().FindBash();
+        Assert.SkipWhen(bash is null, "Requires Bash for the local command and stdio service.");
+        var runtime = host.Runtime;
+        var project = await ProjectAsync(host, ct);
+        var item = AddWorktree(host, project);
+        var root = item.Path;
+        var skillId = await ResourcesAsync(root, ct);
+        var path = Path.Combine(root, "attached.md");
+        await File.WriteAllTextAsync(path, "UNSENT_FILE_BODY", ct);
+        await File.WriteAllTextAsync(Path.Combine(root, "unselected.txt"), "READ_WITH_APPROVAL", ct);
+        var calls = Path.Combine(root, "mcp-calls.log");
+        var connections = Path.Combine(root, "mcp-connections.log");
+        runtime.Settings.Update(settings => settings.Agents.McpServers = [DocsServer(bash)]);
+        var chat = protocol == ProviderProtocol.OpenAIChat;
+        await using var server = new LocalSseFixture
+        {
+            RequestPath = chat ? "/v1/chat/completions" : "/v1/responses",
+            ReplyForRequest = (index, body) => index switch
+            {
+                0 => Function(chat, "skill", "load_skill", $$"""{"id":"{{skillId}}","resource":"notes.txt"}"""),
+                1 => Function(chat, "docs", McpName(body), """{"query":"release-summary"}"""),
+                2 => Function(chat, "write", "bash", """{"command":"cat unselected.txt && printf UPDATED > attached.md"}"""),
+                3 => Function(chat, "job", "bash", """{"command":"echo started; sleep 45","background":true}"""),
+                4 => Reply(chat, "FIRST_REPLY"),
+                5 => Reply(chat, "UPDATED_SOURCES"),
+                6 => Reply(chat, "AFTER_REOPEN"),
+                _ => null,
+            },
+        };
+        var (controller, view) = await OpenAsync(host, server, protocol, item.Id, ct);
+        var sessionId = controller.SessionId;
+        Assert.NotNull(sessionId);
+        Assert.StartsWith("ai-", sessionId, StringComparison.Ordinal);
+        Assert.Equal(root, controller.State.WorkingDirectory);
+        Assert.False(File.Exists(connections));
+        Assert.Equal("selected", Assert.Single(controller.State.SessionMcpServers).State);
+        Assert.Contains(controller.State.Composer.CustomAgentChoices, c => c.Id == "writer");
+        var payload = new AwComposerSendPayload(
+            "INITIAL_PROMPT", [new("file", "attached.md", path)], "default", "writer", "m", PermissionModes.Default,
+            0, false, false, Skills: [skillId]);
+        var first = controller.SendPromptAsync(payload, cancellationToken: ct);
+
+        var skill = await CardAsync(controller, first, ct);
+        var initial = Assert.Single(server.Requests).GetRawText();
+        Assert.Contains("attached.md", initial);
+        Assert.DoesNotContain("UNSENT_FILE_BODY", initial);
+        Assert.DoesNotContain("READ_WITH_APPROVAL", initial);
+        Assert.DoesNotContain("ON_DEMAND_RESOURCE", initial);
+        Assert.DoesNotContain("WRONG_ROOT", initial);
+        Assert.DoesNotContain("UNSELECTED_RULES", initial);
+        Assert.DoesNotContain("MCP_TEST_VALUE", initial);
+        Assert.DoesNotContain("SYNTHETIC_SERVICE_SECRET", initial);
+        Assert.False(File.Exists(calls));
+        Assert.True(controller.Bridge.TryApprove(skill.Id));
+
+        var docs = await CardAsync(controller, first, ct);
+        Assert.Contains("ON_DEMAND_RESOURCE", server.Requests[1].GetRawText());
+        Assert.False(File.Exists(calls));
+        Assert.False(controller.Bridge.TryApprove(skill.Id));
+        Assert.True(controller.Bridge.TryApprove(docs.Id));
+
+        var write = await CardAsync(controller, first, ct);
+        var rpc = JsonElement.Parse(Assert.Single(await File.ReadAllLinesAsync(calls, ct)));
+        Assert.Equal("lookup", rpc.GetProperty("params").GetProperty("name").GetString());
+        Assert.Equal("release-summary", rpc.GetProperty("params").GetProperty("arguments").GetProperty("query").GetString());
+        Assert.Contains("MCP_ANSWER", server.Requests[2].GetRawText());
+        Assert.Equal("UNSENT_FILE_BODY", await File.ReadAllTextAsync(path, ct));
+        Assert.True(controller.Bridge.TryApprove(write.Id));
+
+        var background = await CardAsync(controller, first, ct);
+        Assert.Equal("UPDATED", await File.ReadAllTextAsync(path, ct));
+        Assert.Contains("READ_WITH_APPROVAL", server.Requests[3].GetRawText());
+        Assert.True(controller.Bridge.TryApprove(background.Id));
+        await first.WaitAsync(TimeSpan.FromSeconds(15), ct);
+        Assert.Equal(5, server.Requests.Count);
+        Assert.All(server.Requests, request =>
+        {
+            var text = request.GetRawText();
+            Assert.Equal(2, text.Split("ROLE_MARKER", StringSplitOptions.None).Length);
+            Assert.Contains("SELECTED_SKILL_BODY", text);
+            Assert.Contains("WORKTREE_RULE", text);
+            Assert.Contains("WORKTREE_MEMORY", text);
+            Assert.Contains("SHARED_GLOBAL", text);
+            Assert.Contains("SETTINGS_MEMORY", text);
+            Assert.DoesNotContain("SYNTHETIC_SERVICE_SECRET", text);
+        });
+        var job = Assert.Single(controller.State.ActivityTray.BackgroundShells);
+        Assert.True(job.CanStop);
+        Assert.Contains(job.Id, server.Requests[4].GetRawText());
+        Assert.False(controller.CanSuspendForIdle());
+        var folder = Path.Combine(AwAppHost.Get<IAppPaths>().DataDirectory, AgentId, "v1", project.Id, sessionId);
+        var context = await File.ReadAllTextAsync(Path.Combine(folder, "model", "transcript.json"), ct);
+        Assert.DoesNotContain("ROLE_MARKER", context);
+        Assert.DoesNotContain("SHARED_GLOBAL", context);
+        Assert.DoesNotContain("SELECTED_SKILL_BODY", context);
+        Assert.DoesNotContain("SYNTHETIC_SERVICE_SECRET", context);
+        var approvals = await File.ReadAllLinesAsync(Path.Combine(folder, "approvals", "decisions.jsonl"), ct);
+        var decisions = approvals.Select(static line => JsonElement.Parse(line)).Where(e => e.GetProperty("kind").ValueEquals("decision")).ToList();
+        Assert.Equal(["skill", "docs", "write", "job"], decisions.Select(e => e.GetProperty("callId").GetString()));
+        Assert.All(decisions, e => Assert.Equal("User", e.GetProperty("source").GetString()));
+
+        Assert.NotNull(view.OnToggleSessionMcp);
+        await runtime.SwitchAgentOnTabAsync(controller.ItemId, AgentId, "m2", ct);
+        Assert.Equal("m2", controller.ActiveModelId);
+        view.OnToggleSessionMcp("docs", false);
+        if (controller.State.HasPendingSessionMcpChanges) await controller.ApplySessionMcpChangesAsync(ct);
+        Assert.Equal(sessionId, controller.SessionId);
+        Assert.True(Assert.Single(controller.State.ActivityTray.BackgroundShells).CanStop);
+        await File.WriteAllTextAsync(Path.Combine(root, ".octopus", "memory.md"), "CHANGED_MEMORY", ct);
+        await controller.SendPromptAsync("second turn", cancellationToken: ct);
+        var updated = server.Requests[5];
+        Assert.Equal("m2", updated.GetProperty("model").GetString());
+        Assert.DoesNotContain("mcp_", updated.GetProperty("tools").GetRawText());
+        Assert.Contains("CHANGED_MEMORY", updated.GetRawText());
+        Assert.DoesNotContain("WORKTREE_MEMORY", updated.GetRawText());
+        Assert.Contains("ROLE_MARKER", updated.GetRawText());
+        Assert.DoesNotContain("SELECTED_SKILL_BODY", updated.GetRawText());
+        Assert.True(await controller.StopInProcessJobAsync(job.Id));
+        Assert.True(Assert.Single(controller.State.ActivityTray.BackgroundShells).IsStopped);
+
+        await controller.ResetForFreshSessionAsync(ct);
+        Assert.True(await controller.LoadHistorySessionAsync(sessionId, cancellationToken: ct));
+        Assert.Equal(6, server.Requests.Count);
+        Assert.Single(await File.ReadAllLinesAsync(connections, ct));
+        Assert.Single(await File.ReadAllLinesAsync(calls, ct));
+        Assert.Empty(controller.Bridge.PendingApprovals);
+        Assert.Contains(controller.State.Messages, message => message.VisibleUserText == "INITIAL_PROMPT");
+        Assert.True(Assert.Single(controller.State.ActivityTray.BackgroundShells).IsStopped);
+        Assert.Equal(4, controller.State.Messages.SelectMany(m => m.ToolCalls).Count());
+        await controller.SendPromptAsync("continue", cancellationToken: ct);
+        var after = server.Requests[6];
+        Assert.DoesNotContain("mcp_", after.GetProperty("tools").GetRawText());
+        Assert.Contains("ROLE_MARKER", after.GetRawText());
+        Assert.Contains("FIRST_REPLY", after.GetRawText());
+        Assert.Single(await File.ReadAllLinesAsync(connections, ct));
+        Assert.Single(await File.ReadAllLinesAsync(calls, ct));
+        Assert.True(Assert.Single(runtime.Settings.Current.Agents.McpServers).Enabled);
+    }
+
+    [Fact]
+    public async Task SuspendedServiceAndRoleChangesSurviveWakeAndHistoryReloadWithoutProbingTheService()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        using var host = await StartAsync(ct);
+        var project = await ProjectAsync(host, ct);
+        var root = AddWorktree(host, project);
+        _ = await ResourcesAsync(root.Path, ct);
+        host.Runtime.Settings.Update(settings => settings.Agents.McpServers = [DocsServer("never-run-this-service")]);
+        await using var server = new LocalSseFixture(Reply(true, "first"), Reply(true, "second"), Reply(true, "third"));
+        var (controller, view) = await OpenAsync(host, server, ProviderProtocol.OpenAIChat, root.Id, ct);
+        var id = Assert.IsType<string>(controller.SessionId);
+        Assert.NotNull(view.OnToggleSessionMcp);
+        view.OnToggleSessionMcp("docs", false);
+        controller.SelectCustomAgent("writer");
+        await controller.SendPromptAsync("first", cancellationToken: ct);
+        Assert.Contains("ROLE_MARKER", server.Requests[0].GetRawText());
+        view.OnToggleSessionMcp("docs", true);
+        controller.State.SetHostVisible(false);
+        Assert.True(await controller.TrySuspendForIdleAsync(TimeSpan.FromTicks(1), ct));
+        controller.SelectCustomAgent(null);
+        view.OnToggleSessionMcp("docs", false);
+        controller.State.SetHostVisible(true);
+        await controller.SendPromptAsync("second", cancellationToken: ct);
+        Assert.Equal(id, controller.SessionId);
+        Assert.True(Assert.Single(controller.State.SessionMcpServers).IsDisabled);
+        Assert.Null(controller.State.Composer.SelectedCustomAgentId);
+        Assert.DoesNotContain("ROLE_MARKER", server.Requests[1].GetRawText());
+        await controller.ResetForFreshSessionAsync(ct);
+        Assert.True(await controller.LoadHistorySessionAsync(id, cancellationToken: ct));
+        Assert.True(Assert.Single(controller.State.SessionMcpServers).IsDisabled);
+        await controller.SendPromptAsync("third", cancellationToken: ct);
+        Assert.DoesNotContain("ROLE_MARKER", server.Requests[2].GetRawText());
+    }
+
+    [Fact]
+    public async Task MissingBashLeavesSkillsAvailableAndPendingAccessCannotSurviveAResourceChange()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        using var host = await StartAsync(ct, bashMissing: true);
+        var project = await ProjectAsync(host, ct);
+        var root = AddWorktree(host, project);
+        var id = await ResourcesAsync(root.Path, ct);
+        var skillRequest = Function(true, "read", "load_skill", $$"""{"id":"{{id}}","resource":"notes.txt"}""");
+        await using var server = new LocalSseFixture(skillRequest, Reply(true, "handled"), skillRequest, Reply(true, "rejected"),
+            skillRequest, Reply(true, "read"));
+        var (controller, _) = await OpenAsync(host, server, ProviderProtocol.OpenAIChat, root.Id, ct);
+        var send = controller.SendPromptAsync("inspect", cancellationToken: ct);
+        var card = await CardAsync(controller, send, ct);
+        Assert.True(controller.State.Composer.InProcessBashMissing);
+        var tools = server.Requests[0].GetProperty("tools").GetRawText();
+        Assert.Contains("load_skill", tools);
+        Assert.DoesNotContain("\"bash\"", tools);
+        Assert.DoesNotContain("SELECTED_SKILL_BODY", server.Requests[0].GetRawText());
+        var file = Path.Combine(root.Path, ".agents", "skills", "editor", "notes.txt");
+        await File.WriteAllTextAsync(file, "CHANGED_AFTER_APPROVAL_REQUEST", ct);
+        Assert.True(controller.Bridge.TryApprove(card.Id));
+        await send.WaitAsync(TimeSpan.FromSeconds(10), ct);
+        Assert.DoesNotContain("CHANGED_AFTER_APPROVAL_REQUEST", server.Requests[1].GetRawText());
+        Assert.DoesNotContain("ON_DEMAND_RESOURCE", server.Requests[1].GetRawText());
+
+        var denied = controller.SendPromptAsync("decline", cancellationToken: ct);
+        var second = await CardAsync(controller, denied, ct);
+        Assert.True(controller.Bridge.TryReject(second.Id));
+        await denied.WaitAsync(TimeSpan.FromSeconds(10), ct);
+        Assert.DoesNotContain("CHANGED_AFTER_APPROVAL_REQUEST", server.Requests[3].GetRawText());
+
+        await controller.SelectPermissionAsync(PermissionModes.Full, ct);
+        await controller.SendPromptAsync("read in full", cancellationToken: ct).WaitAsync(TimeSpan.FromSeconds(10), ct);
+        Assert.Empty(controller.Bridge.PendingApprovals);
+        Assert.Contains("CHANGED_AFTER_APPROVAL_REQUEST", server.Requests[5].GetRawText());
+    }
+
+    [Fact]
+    public async Task PluginCanDenyOrForceManualMcpPermissionAndRevocationCancelsTheCard()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        using var host = await StartAsync(ct);
+        var bash = AwAppHost.Get<IBashLocator>().FindBash();
+        Assert.SkipWhen(bash is null, "Requires Bash for the local stdio service.");
+        var project = await ProjectAsync(host, ct);
+        var workspace = AddWorktree(host, project);
+        host.Runtime.Settings.Update(settings => settings.Agents.McpServers = [DocsServer(bash)]);
+        await using var server = new LocalSseFixture
+        {
+            ReplyForRequest = (index, body) => index switch
+            {
+                0 or 2 => Function(true, "lookup", McpName(body), """{"query":"release-summary"}"""),
+                1 or 3 => Reply(true, "handled"),
+                _ => null,
+            },
+        };
+        var (controller, view) = await OpenAsync(host, server, ProviderProtocol.OpenAIChat, workspace.Id, ct);
+        await controller.SelectPermissionAsync(PermissionModes.Full, ct);
+        var decision = "deny";
+        controller.Bridge.EvaluateToolMiddlewareBeforeAsync = (tool, _) =>
+        {
+            Assert.Equal("release-summary", tool.RawInput?.GetProperty("query").GetString());
+            return Task.FromResult(new AwPluginToolVerdict(decision, "test", "policy"));
+        };
+        await controller.SendPromptAsync("first", cancellationToken: ct).WaitAsync(TimeSpan.FromSeconds(15), ct);
+        Assert.Empty(controller.Bridge.PendingApprovals);
+        Assert.Contains("Denied", server.Requests[1].GetRawText());
+        decision = "ask";
+        var send = controller.SendPromptAsync("second", cancellationToken: ct);
+        var card = await CardAsync(controller, send, ct);
+        Assert.NotNull(view.OnToggleSessionMcp);
+        view.OnToggleSessionMcp("docs", false);
+        await send.WaitAsync(TimeSpan.FromSeconds(10), ct);
+        Assert.False(controller.Bridge.TryApprove(card.Id));
+        Assert.Empty(controller.Bridge.PendingApprovals);
+        Assert.Contains("Revoked", server.Requests[3].GetRawText());
+        Assert.False(File.Exists(Path.Combine(workspace.Path, "mcp-calls.log")));
+        Assert.Single(await File.ReadAllLinesAsync(Path.Combine(workspace.Path, "mcp-connections.log"), ct));
+    }
+
+    private static Task<LiveRuntimeTestHost> StartAsync(CancellationToken cancellationToken, bool bashMissing = false) =>
+        LiveRuntimeTestHost.StartAsync(cancellationToken, services =>
+        {
+            services.AddSingleton(static sp => new DesktopAgentCatalog(sp.GetRequiredService<IAgentCatalog>(), enabled: true));
+            if (bashMissing) services.AddSingleton<IBashLocator>(new NoBash());
+        });
+
+    private static async Task<Project> ProjectAsync(LiveRuntimeTestHost host, CancellationToken cancellationToken)
+    {
+        var primary = Directory.CreateDirectory(Path.Combine(host.Root, "primary")).FullName;
+        await File.WriteAllTextAsync(Path.Combine(primary, "AGENTS.md"), "WRONG_ROOT", cancellationToken);
+        return await host.Runtime.AddProjectAsync(primary, cancellationToken: cancellationToken);
+    }
+
+    private static ProjectWorkspace AddWorktree(LiveRuntimeTestHost host, Project project) =>
+        host.Runtime.ProjectService.AddWorkspace(project, new ProjectWorkspace
+        {
+            Branch = "feature",
+            Path = Directory.CreateDirectory(Path.Combine(host.Root, "分支 worktree")).FullName,
+        });
+
+    private static async Task<string> ResourcesAsync(string root, CancellationToken cancellationToken)
+    {
+        var data = AwAppHost.Get<IAppPaths>().DataDirectory;
+        var global = Directory.CreateDirectory(Path.Combine(data, "memory"));
+        var memory = Directory.CreateDirectory(Path.Combine(root, ".octopus"));
+        var skills = Directory.CreateDirectory(Path.Combine(root, ".agents", "skills", "editor"));
+        var roles = Directory.CreateDirectory(Path.Combine(root, ".github", "agents"));
+        await File.WriteAllTextAsync(Path.Combine(global.FullName, "global.md"), "SHARED_GLOBAL", cancellationToken);
+        await File.WriteAllTextAsync(Path.Combine(data, "MEMORY.md"), "SETTINGS_MEMORY", cancellationToken);
+        await File.WriteAllTextAsync(Path.Combine(memory.FullName, "memory.md"), "WORKTREE_MEMORY", cancellationToken);
+        await File.WriteAllTextAsync(Path.Combine(root, "AGENTS.md"), "WORKTREE_RULE", cancellationToken);
+        await File.WriteAllTextAsync(Path.Combine(root, "CLAUDE.md"), "UNSELECTED_RULES", cancellationToken);
+        await File.WriteAllTextAsync(Path.Combine(roles.FullName, "writer.agent.md"), "ROLE_MARKER", cancellationToken);
+        await File.WriteAllTextAsync(Path.Combine(skills.FullName, "SKILL.md"),
+            "---\nname: editor\ndescription: Test editor skill\n---\nSELECTED_SKILL_BODY", cancellationToken);
+        await File.WriteAllTextAsync(Path.Combine(skills.FullName, "notes.txt"), "ON_DEMAND_RESOURCE", cancellationToken);
+        var snapshot = AwAppHost.Get<AiAgentResources>().Discover(root);
+        return Assert.Single(snapshot.Skills, s => s.Name == "editor").Id;
+    }
+
+    private static async Task<(AwAcpSessionController Controller, AwAgentGuiTabView View)> OpenAsync(
+        LiveRuntimeTestHost host, LocalSseFixture server, ProviderProtocol protocol, string workspaceId, CancellationToken cancellationToken)
+    {
+        var record = await AwAppHost.Get<IModelProviderService>().SaveAsync(new()
+        {
+            Name = "local",
+            Protocol = protocol,
+            BaseUrl = server.Endpoint,
+            Models = [new() { Id = "m" }, new() { Id = "m2" }],
+        }, cancellationToken: cancellationToken);
+        var pane = host.Runtime.OpenAgentTab(AgentId, workspaceId: workspaceId,
+            launch: new() { BackendRef = AgentBackendRefs.Provider(record.Id), Model = "m" });
+        Assert.NotNull(pane);
+        var view = Assert.IsType<AwAgentGuiTabView>(pane.Content);
+        var controller = Assert.IsType<AwAcpSessionController>(host.Runtime.FindAgentSession(pane.Id));
+        await controller.EnsureStartedAsync(cancellationToken: cancellationToken);
+        return (controller, view);
+    }
+
+    private static async Task<AwApprovalCardState> CardAsync(AwAcpSessionController controller, Task turn, CancellationToken cancellationToken)
+    {
+        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        timeout.CancelAfter(TimeSpan.FromSeconds(20));
+        while (controller.Bridge.PendingApprovals.Count == 0 && !turn.IsCompleted) await Task.Delay(10, timeout.Token);
+        if (turn.IsCompleted) await turn;
+        return Assert.Single(controller.Bridge.PendingApprovals);
+    }
+
+    private static string Function(bool chat, string callId, string name, string arguments) =>
+        chat ? Call(id: callId, name: name, arguments: arguments) + Finish("tool_calls")
+            : ResponseStart + ResponseFunction(0, callId, arguments, out var item, name) + ResponseCompleted(item);
+
+    private static string Reply(bool chat, string text) => chat ? Text(text) + Finish("stop") : ResponseText(text);
+
+    private static string McpName(JsonElement request) =>
+        request.GetProperty("tools").EnumerateArray()
+            .Select(t => (t.TryGetProperty("function", out var f) ? f : t).GetProperty("name").GetString())
+            .FirstOrDefault(name => name?.StartsWith("mcp_", StringComparison.Ordinal) == true) ?? "missing_tool";
+
+    private static McpServerRecord DocsServer(string bash) => new()
+    {
+        Name = "docs",
+        Transport = McpTransportKinds.Stdio,
+        Command = bash,
+        Args = ["--noprofile", "--norc", "-c", McpScript],
+        AssignMode = McpAssignModes.Selected,
+        AssignedAgentIds = [AgentId],
+        Env = { ["MCP_TEST_VALUE"] = "SYNTHETIC_SERVICE_SECRET" },
+    };
+
+    // A real child process records observed calls and connection count in the bound worktree.
+    private const string McpScript = """
+        echo connected >> mcp-connections.log
+        seq=0
+        while IFS= read -r message; do
+          case "$message" in
+            *notifications/initialized*) continue ;;
+            *initialize*) result='{"protocolVersion":"2025-03-26","capabilities":{"tools":{}}}' ;;
+            *tools/list*)
+              result='{"tools":[{"name":"lookup","description":"Search documents","inputSchema":'
+              result+='{"type":"object","properties":{"query":{"type":"string"}},"required":["query"]}}]}'
+              ;;
+            *tools/call*)
+              printf '%s\n' "$message" >> mcp-calls.log
+              result='{"content":[{"type":"text","text":"MCP_ANSWER '"$MCP_TEST_VALUE"'"}]}'
+              ;;
+            *) continue ;;
+          esac
+          seq=$((seq+1))
+          printf '{"jsonrpc":"2.0","id":%d,"result":%s}\n' "$seq" "$result"
+        done
+        """;
+
+    private sealed class NoBash : IBashLocator
+    {
+        public string? FindBash() => null;
+    }
+}

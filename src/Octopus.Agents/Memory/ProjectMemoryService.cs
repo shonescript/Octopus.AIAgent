@@ -327,7 +327,7 @@ public sealed class ProjectMemoryService : IProjectMemoryService
         }
     }
 
-    private static string BuildManagedAgentsStub() =>
+    internal static string BuildManagedAgentsStub() =>
         $"""
         {ManagedMarker}
         # Project Shared Instructions (Managed by Octopus)

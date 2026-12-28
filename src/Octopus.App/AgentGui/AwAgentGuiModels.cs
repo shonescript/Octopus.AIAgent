@@ -5,7 +5,8 @@ using AwA.Arc;
 using AwAUI.UI;
 using CommunityToolkit.Mvvm.ComponentModel;
 using Octopus.Acp.Protocol;
-using Octopus.App.AgentGui.FreeHand;
+using Octopus.App.AgentGui.AiAgent;
+using Octopus.App.AgentGui.InProcess;
 using Octopus.App.Collab;
 using Octopus.App.Common;
 using Octopus.App.Localization;
@@ -269,14 +270,14 @@ public sealed record AwBackgroundShellItem(
     string Status = "",
     int? ExitCode = null)
 {
-    public bool IsFreeHandJob { get; init; }
+    public bool IsInProcessJob { get; init; }
 
     internal AppLangResourceKind? StatusDetail { get; init; }
 
     // Restoring a FreeHand session can run before the desktop has applied the saved UI language.
     public string StatusText
     {
-        get => IsFreeHandJob ? FormatStatus(Status, ExitCode, StatusDetail) : field;
+        get => IsInProcessJob ? FormatStatus(Status, ExitCode, StatusDetail) : field;
         init;
     } = StatusText;
 
@@ -292,7 +293,7 @@ public sealed record AwBackgroundShellItem(
             _ => AppLangResources.Format(AppLangResourceKind.AgentGuiBgBashExited, exitCode ?? 0),
         };
 
-    public bool CanStop => IsFreeHandJob && IsRunning;
+    public bool CanStop => IsInProcessJob && IsRunning;
 
     public bool HasLogs => Logs is { Count: > 0 };
 
@@ -2596,6 +2597,7 @@ public enum AwMentionCategory
     Devices,
     Plugins,
     Commands,
+    Skills,
 }
 
 public sealed record AwPluginContextMentionReference(
@@ -2677,6 +2679,7 @@ public sealed partial class AwMentionPickerState : ObservableObject
         AwMentionCategory.Agents,
         AwMentionCategory.Devices,
         AwMentionCategory.Plugins,
+        AwMentionCategory.Skills,
     ];
 
     private static readonly HashSet<string> GenericBadgePlaceholders = new(StringComparer.OrdinalIgnoreCase)
@@ -3060,6 +3063,7 @@ public sealed partial class AwMentionPickerState : ObservableObject
 
     public void OpenMention(string query = "", bool preserveCategory = false)
     {
+        if (!IsOpen) RefreshAiAgentResources?.Invoke();
         var trimmed = query ?? string.Empty;
         var wasMention = Mode == AwMentionPickerMode.Mention;
         var queryChanged = !string.Equals(Query, trimmed, StringComparison.Ordinal);
@@ -3081,6 +3085,7 @@ public sealed partial class AwMentionPickerState : ObservableObject
 
     public void OpenSlashCommands(string query = "")
     {
+        if (!IsOpen) RefreshAiAgentResources?.Invoke();
         var trimmed = query ?? string.Empty;
         var wasSlash = Mode == AwMentionPickerMode.SlashCommand;
         var queryChanged = !string.Equals(Query, trimmed, StringComparison.Ordinal);
@@ -3151,6 +3156,15 @@ public sealed partial class AwMentionPickerState : ObservableObject
         return 0;
     }
 
+    internal Action? RefreshAiAgentResources { get; set; }
+    internal IReadOnlyList<AwMentionRow>? AiAgentSkills { get; private set; }
+
+    internal void SetAiAgentSkills(IReadOnlyList<AwMentionRow> skills)
+    {
+        AiAgentSkills = skills;
+        if (IsOpen) NotifyDerivedProperties();
+    }
+
     private IReadOnlyList<AwMentionRow> _pluginContextItems = [];
 
     public Func<IReadOnlyList<AwMentionRow>>? PluginSlashCommandsProvider { get; set; }
@@ -3186,6 +3200,11 @@ public sealed partial class AwMentionPickerState : ObservableObject
             IsBuiltIn: true);
         if (OffersSkills)
         {
+            if (AiAgentSkills is { } available)
+            {
+                foreach (var row in available) yield return row;
+                yield break;
+            }
             foreach (var skill in AwBuiltinSkills.All)
             {
                 yield return new AwMentionRow(
@@ -3286,6 +3305,14 @@ public sealed partial class AwMentionPickerState : ObservableObject
             if (buckets.TryGetValue(item.Category, out var list))
             {
                 list.Add(item);
+            }
+        }
+
+        if (OffersSkills && AiAgentSkills is { } skills)
+        {
+            foreach (var row in skills)
+            {
+                if (MatchesQuery(row, query)) buckets[AwMentionCategory.Skills].Add(row with { Category = AwMentionCategory.Skills });
             }
         }
 
@@ -3752,6 +3779,7 @@ public sealed partial class AwMentionPickerState : ObservableObject
         AwMentionCategory.Files => AppLangResources.Get(AppLangResourceKind.MentionPickerCategoryFiles),
         AwMentionCategory.Agents => AppLangResources.Get(AppLangResourceKind.MentionPickerCategoryAgents),
         AwMentionCategory.Devices => AppLangResources.Get(AppLangResourceKind.MentionPickerCategoryDevices),
+        AwMentionCategory.Skills => AppLangResources.Get(AppLangResourceKind.AiAgentSkills),
         AwMentionCategory.Plugins => AppLangResources.Get(AppLangResourceKind.MentionPickerCategoryPlugins),
         AwMentionCategory.Commands => AppLangResources.Get(AppLangResourceKind.AgentGuiSlashCommands),
         _ => AppLangResources.Get(AppLangResourceKind.MentionPickerHeaderTitle),
@@ -3770,6 +3798,7 @@ public sealed partial class AwMentionPickerState : ObservableObject
             AwMentionCategory.Files => AppLangResources.Get(AppLangResourceKind.MentionPickerBadgeFile),
             AwMentionCategory.Agents => AppLangResources.Get(AppLangResourceKind.MentionPickerBadgeAgent),
             AwMentionCategory.Devices => AppLangResources.Get(AppLangResourceKind.MentionPickerBadgeDevice),
+            AwMentionCategory.Skills => AppLangResources.Get(AppLangResourceKind.AiAgentSkills),
             AwMentionCategory.Plugins => AppLangResources.Get(AppLangResourceKind.MentionPickerBadgePlugin),
             _ => string.Empty,
         };
@@ -4772,18 +4801,29 @@ public sealed partial class AwComposerState : ObservableObject
 
     [ObservableProperty]
     [NotifyPropertyChangedFor(nameof(CanSend))]
-    private bool _freeHandModelReady;
+    private bool _inProcessModelReady;
 
     [ObservableProperty]
-    private bool _freeHandBashMissing;
+    private bool _inProcessBashMissing;
 
     [ObservableProperty]
     [NotifyPropertyChangedFor(nameof(CanSend))]
-    private bool _freeHandReadOnly;
+    private bool _inProcessReadOnly;
 
-    internal Action? RestoreFreeHandBackup { get; set; }
+    internal Action? RestoreInProcessBackup { get; set; }
 
-    internal bool IsFreeHand => FreeHandDefinition.IsFreeHand(AgentId);
+    internal bool IsAiAgent => InProcessAgent.IsAiAgent(AgentId);
+
+    internal bool IsInProcess => InProcessAgent.IsBuiltIn(AgentId);
+
+    private bool _inProcessFullAllowed = true;
+
+    internal void SetInProcessFullAllowed(bool allowed)
+    {
+        if (_inProcessFullAllowed == allowed) return;
+        _inProcessFullAllowed = allowed;
+        SetSupportedPermissions(null);
+    }
 
     /// <summary>The permission levels the running agent offers; see <see cref="SetSupportedPermissions"/>.</summary>
     public IReadOnlyList<AwPermissionStop> PermissionStops { get; private set; } = AwPermissionStop.For(null);
@@ -4809,15 +4849,16 @@ public sealed partial class AwComposerState : ObservableObject
     public void SetSupportedPermissions(IReadOnlyCollection<string>? modes)
     {
         var stops = AwPermissionStop.For(modes);
-        if (IsFreeHand)
+        if (IsInProcess)
         {
             stops =
             [
                 new(PermissionModes.Default, AppLangResources.Get(AppLangResourceKind.FreeHandAskEveryTime),
-                    AppLangResources.Get(AppLangResourceKind.FreeHandAskRisk)),
+                    AppLangResources.Get(IsAiAgent ? AppLangResourceKind.AiAgentAskRisk : AppLangResourceKind.FreeHandAskRisk)),
                 new("bypassPermissions", AppLangResources.Get(AppLangResourceKind.PermissionFull),
-                    AppLangResources.Get(AppLangResourceKind.FreeHandFullRisk), IsDanger: true),
+                    AppLangResources.Get(IsAiAgent ? AppLangResourceKind.AiAgentFullRisk : AppLangResourceKind.FreeHandFullRisk), IsDanger: true),
             ];
+            if (IsAiAgent && !_inProcessFullAllowed) stops = [stops[0]];
         }
 
         if (stops.SequenceEqual(PermissionStops))
@@ -4861,7 +4902,7 @@ public sealed partial class AwComposerState : ObservableObject
 
     public bool HasMultipleModes => ModeChoices.Count > 1;
 
-    public bool ShowAgentPicker => (ShowModeSelector && ModeChoices.Count > 1) || HasCustomAgents || ShowUnifiedModes;
+    public bool ShowAgentPicker => IsAiAgent || (ShowModeSelector && ModeChoices.Count > 1) || HasCustomAgents || ShowUnifiedModes;
 
     public bool HasAccountBadge => !string.IsNullOrWhiteSpace(AccountBadgeLabel);
 
@@ -5199,7 +5240,7 @@ public sealed partial class AwComposerState : ObservableObject
     }
 
     public bool CanSend =>
-        IsInputEnabled && (!IsFreeHand || (FreeHandModelReady && !FreeHandReadOnly))
+        IsInputEnabled && (!IsInProcess || (InProcessModelReady && !InProcessReadOnly))
         && (!string.IsNullOrWhiteSpace(InputText) || Attachments.Count > 0 || Quotes.Count > 0);
 
     public void SelectMode(string id)
@@ -5233,6 +5274,7 @@ public sealed partial class AwComposerState : ObservableObject
     public void ClearCustomAgentSelection()
     {
         SelectedCustomAgentId = null;
+        if (IsAiAgent) SelectedModeLabel = AppLangResources.Get(AppLangResourceKind.AiAgentDefaultRole);
         for (var i = 0; i < CustomAgentChoices.Count; i++)
         {
             if (CustomAgentChoices[i].IsSelected)
@@ -5352,7 +5394,33 @@ public sealed partial class AwComposerState : ObservableObject
         return chip;
     }
 
-    /// <summary>Built-in skills attached to the next message.</summary>
+    [ObservableProperty]
+    private string _contextSources = "";
+
+    [ObservableProperty]
+    private string _contextSourceDetails = "";
+
+    internal void ApplyAiAgentResources(AiAgentResourceSnapshot snapshot)
+    {
+        ContextSources = snapshot.Memory.Count == 0 ? AppLangResources.Get(AppLangResourceKind.AiAgentNoMemory)
+            : string.Join(" · ", snapshot.Memory.Select(static item => item.Source));
+        ContextSourceDetails = string.Join(Environment.NewLine, new[] { AppLangResources.Get(AppLangResourceKind.AiAgentSources), ContextSources }
+            .Concat(snapshot.Notices));
+        MentionPicker.SetAiAgentSkills(snapshot.Skills.Select(skill => new AwMentionRow(
+            "skill-" + skill.Id, "/" + skill.Name, "/" + skill.Name, AwMentionCategory.Commands,
+            Subtitle: skill.Description, BadgeText: skill.Source, IsBuiltIn: true, SkillName: skill.Id)).ToList());
+        OnPropertyChanged(nameof(Skills));
+    }
+
+    internal string SkillLabel(string id) => IsAiAgent
+        ? MentionPicker.AiAgentSkills?.FirstOrDefault(row => row.SkillName == id)?.Title.TrimStart('/') ?? id
+        : id;
+
+    internal string SkillDescription(string id) => IsAiAgent
+        ? MentionPicker.AiAgentSkills?.FirstOrDefault(row => row.SkillName == id)?.Subtitle ?? id
+        : AwBuiltinSkills.Describe(id);
+
+    /// <summary>Stable references to skills selected for the next message.</summary>
     public IReadOnlyList<string> Skills { get; private set; } = [];
 
     /// <summary>False where the agent runs on another computer: the files of a skill are on this one.</summary>
@@ -5364,7 +5432,7 @@ public sealed partial class AwComposerState : ObservableObject
 
     public void SetSkills(IEnumerable<string>? skills)
     {
-        Skills = CanUseSkills ? [.. (skills ?? []).Where(AwBuiltinSkills.All.Contains).Distinct(StringComparer.Ordinal)] : [];
+        Skills = CanUseSkills ? [.. (skills ?? []).Where(id => IsAiAgent || AwBuiltinSkills.All.Contains(id)).Distinct(StringComparer.Ordinal)] : [];
         OnPropertyChanged(nameof(Skills));
     }
 

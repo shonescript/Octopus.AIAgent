@@ -2,6 +2,7 @@ using System.Collections.Immutable;
 using System.Text;
 using System.Text.Json;
 using System.Text.Json.Serialization;
+using Octopus.Agents.Memory;
 using Octopus.Core.Settings;
 using Octopus.Plugins.Skills;
 
@@ -157,14 +158,14 @@ public sealed class AgentCustomizationService
         InspectLocation(kind, path, projectRoot).Info;
 
     public (CustomizationLocationInfo Info, IReadOnlyList<DiscoveredCustomization> Items) InspectLocation(
-        CustomizationKind kind, string path, string? projectRoot)
+        CustomizationKind kind, string path, string? projectRoot, bool skillMetadataOnly = false)
     {
         var (resolved, scope) = ResolveLocation(path, projectRoot);
         if (resolved is null || !Directory.Exists(resolved))
         {
             return (new CustomizationLocationInfo(path, resolved, scope, false, 0), []);
         }
-        var items = ScanLocation(kind, resolved, scope, projectRoot).ToArray();
+        var items = ScanLocation(kind, resolved, scope, projectRoot, skillMetadataOnly).ToArray();
         return (new CustomizationLocationInfo(path, resolved, scope, true, items.Length), items);
     }
 
@@ -172,7 +173,8 @@ public sealed class AgentCustomizationService
     /// Everything found in the enabled locations, in their order. A name found again in a later location is skipped,
     /// so project locations (listed first by default) shadow user ones.
     /// </summary>
-    public IReadOnlyList<DiscoveredCustomization> Discover(CustomizationKind kind, IEnumerable<string> enabledLocations, string? projectRoot)
+    public IReadOnlyList<DiscoveredCustomization> Discover(
+        CustomizationKind kind, IEnumerable<string> enabledLocations, string? projectRoot, bool skillMetadataOnly = false)
     {
         var found = new List<DiscoveredCustomization>();
         HashSet<string> names = [with(StringComparer.OrdinalIgnoreCase)];
@@ -181,7 +183,7 @@ public sealed class AgentCustomizationService
         {
             var (resolved, scope) = ResolveLocation(raw, projectRoot);
             if (resolved is null || !Directory.Exists(resolved) || !roots.Add(TrimSeparators(resolved))) continue;
-            foreach (var item in ScanLocation(kind, resolved, scope, projectRoot))
+            foreach (var item in ScanLocation(kind, resolved, scope, projectRoot, skillMetadataOnly))
             {
                 if (names.Add(item.Name)) found.Add(item);
             }
@@ -390,8 +392,10 @@ public sealed class AgentCustomizationService
         CustomizationKind kind,
         string root,
         SkillInstallScope scope,
-        string? projectRoot)
+        string? projectRoot,
+        bool skillMetadataOnly)
     {
+        if (kind == CustomizationKind.Skill && skillMetadataOnly) return DiscoverSkillMetadata(root, scope, projectRoot);
         // Project-local agent files are injected into prompts; never follow a directory link that escapes the repo.
         if (kind == CustomizationKind.AgentFile && scope == SkillInstallScope.ProjectLocal && !IsWithinProjectRoot(root, projectRoot))
         {
@@ -405,13 +409,22 @@ public sealed class AgentCustomizationService
             : ScanAgentFiles(root, scope, managed);
     }
 
-    private static IEnumerable<DiscoveredCustomization> ScanSkills(string root, SkillInstallScope scope, Dictionary<string, string> managed)
+    internal static IEnumerable<DiscoveredCustomization> DiscoverSkillMetadata(string root, SkillInstallScope scope, string? projectRoot)
+    {
+        var boundary = scope == SkillInstallScope.ProjectLocal ? projectRoot : root;
+        if (boundary is null || !AgentResourceFile.IsSafeDirectory(boundary, root)) return [];
+        return ScanSkills(root, scope, ReadManifest(root, boundary), boundary);
+    }
+
+    private static IEnumerable<DiscoveredCustomization> ScanSkills(
+        string root, SkillInstallScope scope, Dictionary<string, string> managed, string? boundary = null)
     {
         foreach (var dir in SafeEnumerate(() => Directory.GetDirectories(root)))
         {
             var folderName = Path.GetFileName(dir);
             if (managed.ContainsKey(folderName)) continue;
-            var content = ReadBounded(Path.Combine(dir, SkillFileName));
+            var path = Path.Combine(dir, SkillFileName);
+            var content = boundary is null ? ReadBounded(path) : AgentResourceFile.Read(boundary, path, headerOnly: true);
             if (content is null) continue;
             var parsed = SkillMarkdownCodec.Parse(content, folderName);
             yield return new DiscoveredCustomization(
@@ -475,14 +488,16 @@ public sealed class AgentCustomizationService
         }
     }
 
-    private static Dictionary<string, string> ReadManifest(string folder)
+    private static Dictionary<string, string> ReadManifest(string folder, string? boundary = null)
     {
         var path = Path.Combine(folder, ManifestFileName);
         var result = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
         try
         {
             if (!File.Exists(path)) return result;
-            var manifest = JsonSerializer.Deserialize(File.ReadAllText(path), CustomizationJson.Default.CustomizationSyncManifest);
+            var text = boundary is null ? File.ReadAllText(path) : AgentResourceFile.Read(boundary, path);
+            if (text is null) return result;
+            var manifest = JsonSerializer.Deserialize(text, CustomizationJson.Default.CustomizationSyncManifest);
             foreach (var (name, source) in manifest?.Entries ?? [])
             {
                 // The manifest drives deletes: only plain names inside this folder are honored.

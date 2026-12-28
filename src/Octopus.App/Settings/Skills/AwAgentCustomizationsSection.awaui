@@ -305,7 +305,7 @@
 
         foreach (var loc in CurrentSettings.SkillLocations)
         {
-            var (info, items) = service.InspectLocation(CustomizationKind.Skill, loc.Path, ProjectRoot);
+            var (info, items) = service.InspectLocation(CustomizationKind.Skill, loc.Path, ProjectRoot, skillMetadataOnly: true);
             _skillLocations.Add(new LocationRow(loc.Path, loc.Enabled, FormatScope(info.Scope), FormatStatus(CustomizationKind.Skill, info)));
             if (loc.Enabled)
             {

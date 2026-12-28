@@ -5,7 +5,7 @@ using AwAUI.Platform;
 using Octopus.Agents;
 using Octopus.App.Activity;
 using Octopus.App.AgentGui;
-using Octopus.App.AgentGui.FreeHand;
+using Octopus.App.AgentGui.InProcess;
 using Octopus.App.Composition;
 using Octopus.App.Dialogs;
 using Octopus.App.Fleet;
@@ -239,14 +239,14 @@ public sealed partial class AwWorkbenchRuntime : IFleetHost
         double? Left(string id) => quota is not null && quota.TryGetValue(id, out var left) ? left : null;
         if (hostId is not null)
         {
-            return [.. (clients?.AgentsOf(hostId) ?? []).Where(static a => a.SupportsAcp && !FreeHandDefinition.IsFreeHand(a.Id))
+            return [.. (clients?.AgentsOf(hostId) ?? []).Where(static a => a.SupportsAcp && !InProcessAgent.IsBuiltIn(a.Id))
                 .Select(a => new FleetAgent(a.Id, string.IsNullOrWhiteSpace(a.Name) ? a.Id : a.Name, Left(a.Id)))];
         }
 
         return key != DeviceKeys.Local
             ? []
             : [.. (AgentScanner?.Current.Installations ?? []).Select(a => _agentCatalog.Find(a.AgentId)).OfType<AgentDefinition>()
-                .Where(static a => a.SupportsAcp && !FreeHandDefinition.IsFreeHand(a.Id))
+                .Where(static a => a.SupportsAcp && !InProcessAgent.IsBuiltIn(a.Id))
                 .Select(a => new FleetAgent(a.Id, a.Name, Left(a.Id)))];
     }
 
@@ -371,8 +371,8 @@ public sealed partial class AwWorkbenchRuntime : IFleetHost
     public async Task<string?> DispatchAsync(FleetDispatch dispatch, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(dispatch);
-        if (FreeHandDefinition.IsFreeHand(dispatch.AgentId)
-            || (dispatch.SessionId is { } id && FreeHandDefinition.IsFreeHand(_projects.FindItem(id)?.AgentId)))
+        if (InProcessAgent.IsBuiltIn(dispatch.AgentId)
+            || (dispatch.SessionId is { } id && InProcessAgent.IsBuiltIn(_projects.FindItem(id)?.AgentId)))
         {
             return AppLangResources.Get(AppLangResourceKind.FreeHandLocalOnly);
         }
@@ -406,7 +406,7 @@ public sealed partial class AwWorkbenchRuntime : IFleetHost
 
     public FleetAgentModels ReadAgentModels(string deviceKey, string agentId, string? projectId = null)
     {
-        if (string.IsNullOrWhiteSpace(agentId) || FreeHandDefinition.IsFreeHand(agentId))
+        if (string.IsNullOrWhiteSpace(agentId) || InProcessAgent.IsBuiltIn(agentId))
         {
             return FleetAgentModels.Empty;
         }
@@ -674,7 +674,7 @@ public sealed partial class AwWorkbenchRuntime : IFleetHost
         ArgumentNullException.ThrowIfNull(task);
         if (_agentSessions.TryGetValue(task.Id, out var controller))
         {
-            if (controller.FreeHand is not null) return [];
+            if (controller.InProcess is not null) return [];
             return
             [
                 .. controller.Bridge.PendingApprovals.Where(static a => !a.IsResolved).Select(static a => new FleetApproval(
@@ -725,7 +725,7 @@ public sealed partial class AwWorkbenchRuntime : IFleetHost
         ArgumentNullException.ThrowIfNull(approval);
         if (_agentSessions.TryGetValue(task.Id, out var controller))
         {
-            if (controller.FreeHand is not null) return AppLangResources.Get(AppLangResourceKind.FreeHandUnsupported);
+            if (controller.InProcess is not null) return AppLangResources.Get(AppLangResourceKind.FreeHandUnsupported);
             _ = allow ? controller.Bridge.TryApprove(approval.Id) : controller.Bridge.TryReject(approval.Id);
             return null;
         }
@@ -898,7 +898,7 @@ public sealed partial class AwWorkbenchRuntime : IFleetHost
         var isWindows = device.Os == "windows";
         return
         [
-            .. _agentCatalog.Definitions.Where(a => a.SupportsAcp && !FreeHandDefinition.IsFreeHand(a.Id) && device.Agents.All(i => i.Id != a.Id))
+            .. _agentCatalog.Definitions.Where(a => a.SupportsAcp && !InProcessAgent.IsBuiltIn(a.Id) && device.Agents.All(i => i.Id != a.Id))
                 .OrderBy(static a => a.Name, StringComparer.CurrentCultureIgnoreCase)
                 .Select(a => new FleetInstallable(a.Id, a.Name, CommandOf(a))),
         ];
@@ -911,7 +911,7 @@ public sealed partial class AwWorkbenchRuntime : IFleetHost
     }
 
     public async Task<string?> PlanInstallAsync(string agentId) =>
-        !FreeHandDefinition.IsFreeHand(agentId) && AwAppHost.TryGet<IAgentInstaller>() is { } installer && _agentCatalog.Find(agentId) is { } agent
+        !InProcessAgent.IsBuiltIn(agentId) && AwAppHost.TryGet<IAgentInstaller>() is { } installer && _agentCatalog.Find(agentId) is { } agent
             ? (await installer.PlanAsync(agent).ConfigureAwait(false))?.CommandLine
             : null;
 

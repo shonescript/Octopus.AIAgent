@@ -3,7 +3,7 @@ using System.Collections.Specialized;
 using System.ComponentModel;
 using System.Text.Json;
 using Octopus.App.AgentGui;
-using Octopus.App.AgentGui.FreeHand;
+using Octopus.App.AgentGui.InProcess;
 using Octopus.App.AgentGui.Live;
 using Octopus.App.Localization;
 using Octopus.App.Platform;
@@ -399,7 +399,7 @@ public sealed class AwDesktopConversationHost(
     }
 
     private static bool IsShareable(AwAcpSessionController controller) =>
-        !controller.IsDisposed && !controller.IsIdleSuspended && !FreeHandDefinition.IsFreeHand(controller.AgentId);
+        !controller.IsDisposed && !controller.IsIdleSuspended && !InProcessAgent.IsBuiltIn(controller.AgentId);
 
     private DesktopConversationMirror GetOrCreateMirror(string itemId, AwAcpSessionController controller)
     {

@@ -13,11 +13,11 @@ public sealed partial class AwWorkbenchRuntime
 {
     private readonly ConcurrentDictionary<string, string> _historyCursors = new(StringComparer.Ordinal);
 
-    private ProjectItem? FindOpenFreeHandItem(string projectId, string? workspaceId, string? backendRef, string sessionId)
+    private ProjectItem? FindOpenInProcessItem(string agentId, string projectId, string? workspaceId, string? backendRef, string sessionId)
     {
         foreach (var controller in _agentSessions.Values)
         {
-            if (controller.FreeHand is { } binding && binding.ProjectId == projectId && binding.WorkspaceId == workspaceId
+            if (controller.InProcess is { } binding && binding.AgentId == agentId && binding.ProjectId == projectId && binding.WorkspaceId == workspaceId
                 && binding.BackendRef == backendRef && !controller.IsDisposed
                 && (controller.SessionId == sessionId || (controller.IsIdleSuspended && controller.ConfiguredResumeSessionId == sessionId)))
             {
@@ -83,7 +83,7 @@ public sealed partial class AwWorkbenchRuntime
                 folders,
                 cwd => folders?.Any(folder => paths.IsUnderOrEqual(folder, cwd)) != false,
                 cursor,
-                controller.FreeHand is null ? AwAppHost.TryGetExisting<IAgentSessionService>() : null,
+                controller.InProcess is null ? AwAppHost.TryGetExisting<IAgentSessionService>() : null,
                 cancellationToken).ConfigureAwait(false);
 
             var currentId = controller.SessionId ?? item.AcpSessionId;

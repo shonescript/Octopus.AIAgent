@@ -263,11 +263,11 @@
                             break;
                         case "mcp":
                             <AwMcpPageView Settings="@EffectiveSettings"
-                                           AgentCatalog="@EffectiveAgentCatalog"
+                                           AgentCatalog="@McpAgentCatalog"
                                            ProjectRoot="@ProjectRoot" />
                             break;
                         case "skills":
-                            <AwSkillsPageView Settings="@EffectiveSettings"
+                            <AwSkillsPageView @key="@ProjectRoot" Settings="@EffectiveSettings"
                                               CustomizationService="@EffectiveCustomizationService"
                                               ProjectRoot="@ProjectRoot"
                                               InitialTab="@SkillsInitialTab" />
@@ -604,6 +604,9 @@
     private AwThemeService? EffectiveThemeService => AwSettingsServices.Resolve(ThemeService);
 
     private AwThemeEffectsState? EffectiveEffectsState => AwSettingsServices.Resolve(EffectsState);
+
+    private IAgentCatalog? McpAgentCatalog =>
+        Octopus.App.Composition.AwAppHost.TryGetExisting<Octopus.App.AgentGui.InProcess.DesktopAgentCatalog>() ?? EffectiveAgentCatalog;
 
     private IAgentCatalog? EffectiveAgentCatalog => AwSettingsServices.Resolve(AgentCatalog);
 

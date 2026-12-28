@@ -76,11 +76,17 @@
             </div>
         }
 
-        @if (State.IsFreeHand)
+        @if (State.IsInProcess)
         {
             <div data-slot="freehand-permission-notice" style="display: flex; flex-direction: row; align-items: center; gap: 6px; padding: 3px 6px;">
-                <text class="octo-settings-row-desc" style="flex: 1;">@FreeHandNotice</text>
-                @if (State.FreeHandReadOnly)
+                <text class="octo-settings-row-desc" style="flex: 1;">@InProcessNotice</text>
+                @if (State.IsAiAgent && State.ContextSources.Length > 0)
+                {
+                    <text class="octo-settings-row-desc" data-slot="aiagent-context-sources"
+                          title="@State.ContextSourceDetails"
+                          style="max-width: 40%; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;">@State.ContextSources</text>
+                }
+                @if (State.InProcessReadOnly)
                 {
                     <ArcButton Variant="ButtonVariant.Ghost" Size="ControlSize.Small" OnClick="@(_ => RestoreBackup())">
                         @AppLangResources.Get(AppLangResourceKind.FreeHandRestoreBackup)
@@ -202,9 +208,9 @@
                 @foreach (var skill in State.Skills)
                 {
                     var capturedSkill = skill;
-                    <div @key="@capturedSkill" class="aw-skill-tag" data-slot="composer-skill-tag" data-skill="@capturedSkill" title="@AwBuiltinSkills.Describe(capturedSkill)">
+                    <div @key="@capturedSkill" class="aw-skill-tag" data-slot="composer-skill-tag" data-skill="@capturedSkill" title="@State.SkillDescription(capturedSkill)">
                         <Icon Document="@ArcIcons.Sparkles" Size="11px" />
-                        <text>@capturedSkill</text>
+                        <text>@State.SkillLabel(capturedSkill)</text>
                         <div role="button" tabindex="0" class="aw-skill-tag-remove"
                                 data-slot="composer-skill-remove"
                                 aria-label="@AppLangResources.Format(AppLangResourceKind.SkillRemove, capturedSkill)"
@@ -562,6 +568,13 @@
                                     }
                                 }
 
+                                @if (State.IsAiAgent)
+                                {
+                                    <div class="aw-mention-row" data-slot="aiagent-default-role"
+                                         @onclick="@(_ => { State.ClearCustomAgentSelection(); IsModePickerOpen = false; })">
+                                        <text>@AppLangResources.Get(AppLangResourceKind.AiAgentDefaultRole)</text>
+                                    </div>
+                                }
                                 @if (State.HasCustomAgents)
                                 {
                                     <div style="height: 1px; background-color: var(--arc-border-subtle); margin: 2px 4px;"></div>
@@ -1208,11 +1221,13 @@
     private readonly List<CollabMentionReference> _pickedMentions = [];
     private readonly List<AwPluginContextMentionReference> _pickedPluginContextMentions = [];
     private CancellationTokenSource? _pluginContextQueryCts;
-    private string FreeHandNotice => AppLangResources.Get(State.FreeHandReadOnly ? AppLangResourceKind.FreeHandReadOnly
-        : State.FreeHandBashMissing ? AppLangResourceKind.FreeHandNoBash
+    private string InProcessNotice => AppLangResources.Get(State.InProcessReadOnly ? AppLangResourceKind.FreeHandReadOnly
+        : State.IsAiAgent && State.InProcessBashMissing ? AppLangResourceKind.AiAgentNoBash
+        : State.IsAiAgent ? State.SelectedPermissionId is "bypassPermissions" or PermissionModes.Full ? AppLangResourceKind.AiAgentFullRisk : AppLangResourceKind.AiAgentAskRisk
+        : State.InProcessBashMissing ? AppLangResourceKind.FreeHandNoBash
         : State.SelectedPermissionId == "bypassPermissions" ? AppLangResourceKind.FreeHandFullRisk : AppLangResourceKind.FreeHandAskRisk);
 
-    private void RestoreBackup() => State.RestoreFreeHandBackup?.Invoke();
+    private void RestoreBackup() => State.RestoreInProcessBackup?.Invoke();
 
     private readonly List<string> _localPromptHistory = [];
     private int _localHistoryIndex = -1;
@@ -3275,7 +3290,7 @@
         var activePluginContextMentions = CollectActivePluginContextMentions(rawText);
         var skills = State.Skills;
         return new AwComposerSendPayload(
-            Text: AwBuiltinSkills.Attach(composedText, skills),
+            Text: State.IsAiAgent ? composedText : AwBuiltinSkills.Attach(composedText, skills),
             Attachments: State.Attachments.ToList(),
             ModeId: State.SelectedModeId,
             CustomAgentId: State.SelectedCustomAgentId,
@@ -3669,7 +3684,7 @@
         if (open)
         {
             // Restored tabs can be created before the desktop has applied the saved language.
-            if (State.IsFreeHand) State.SetSupportedPermissions([PermissionModes.Default, PermissionModes.Full]);
+            if (State.IsInProcess) State.SetSupportedPermissions([PermissionModes.Default, PermissionModes.Full]);
             _initialBackendRefOnOpen = !string.IsNullOrEmpty(State.RunningBackendRef)
                 ? State.RunningBackendRef
                 : State.EnginePicker.SelectedBackendRef;
@@ -4058,7 +4073,7 @@
         var willSwitchAgentOrBackend = (switchedEngine || switchedBackend)
             && !string.IsNullOrWhiteSpace(targetEngineId)
             && OnSwitchAgent is not null;
-        if (State.IsFreeHand)
+        if (State.IsInProcess)
         {
             _committedPickerSelection = true;
             IsEnginePickerOpen = false;
@@ -4088,7 +4103,7 @@
 
     private void HandleCustomModelSelected(string customId)
     {
-        if (State.IsFreeHand)
+        if (State.IsInProcess)
         {
             HandleModelSelected(new AwEngineModelItem(customId, State.AgentId, customId));
             return;

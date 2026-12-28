@@ -4,7 +4,7 @@ using Microsoft.Extensions.DependencyInjection;
 using Octopus.Agents;
 using Octopus.Agents.Providers;
 using Octopus.App.AgentGui;
-using Octopus.App.AgentGui.FreeHand;
+using Octopus.App.AgentGui.InProcess;
 using Octopus.App.AgentGui.Live;
 using Octopus.App.Composition;
 using Octopus.App.Localization;
@@ -32,13 +32,13 @@ public sealed partial class FreeHandExecutionTests
         await controller.SelectPermissionAsync(PermissionModes.Full, ct);
         await controller.SendPromptAsync("first", cancellationToken: ct);
         var first = Assert.Single(server.Requests);
-        Assert.True(controller.State.Composer.FreeHandBashMissing);
+        Assert.True(controller.State.Composer.InProcessBashMissing);
         Assert.False(first.TryGetProperty("tools", out var tools) && tools.ValueKind == JsonValueKind.Array && tools.GetArrayLength() > 0);
         Assert.Empty(shell.Calls);
 
         shell.Available = true;
         await controller.SendPromptAsync("second", cancellationToken: ct).WaitAsync(TimeSpan.FromSeconds(10), ct);
-        Assert.False(controller.State.Composer.FreeHandBashMissing);
+        Assert.False(controller.State.Composer.InProcessBashMissing);
         Assert.Equal("bash", Assert.Single(server.Requests[1].GetProperty("tools").EnumerateArray()).GetProperty("name").GetString());
         Assert.Equal("one", Assert.Single(shell.Calls).CallId);
         Assert.Contains("SHELL_OUTPUT", server.Requests[2].GetRawText());
@@ -265,28 +265,28 @@ public sealed partial class FreeHandExecutionTests
         Assert.True(await controller.LoadHistorySessionAsync(id, cancellationToken: ct));
         var state = controller.State;
         state.Composer.InputText = "CONTINUE";
-        Assert.True(state.Composer.FreeHandReadOnly);
+        Assert.True(state.Composer.InProcessReadOnly);
         Assert.False(state.Composer.CanSend);
-        Assert.NotNull(state.Composer.RestoreFreeHandBackup);
+        Assert.NotNull(state.Composer.RestoreInProcessBackup);
         Assert.Single(state.Messages, static m => m.VisibleUserText == "SAVED_PROMPT");
         Assert.Contains(state.Messages, static m => m.Kind == AwTimelineItemKind.Assistant && m.MarkdownText == "SAVED_REPLY");
         Assert.Equal("{broken", await File.ReadAllTextAsync(transcript, ct));
 
-        await Task.WhenAll(controller.RestoreFreeHandBackupAsync(ct), controller.RestoreFreeHandBackupAsync(ct));
+        await Task.WhenAll(controller.RestoreInProcessBackupAsync(ct), controller.RestoreInProcessBackupAsync(ct));
         Assert.Equal(id, controller.SessionId);
         Assert.Single(server.Requests);
         Assert.Empty(shell.Calls);
         Assert.Single(state.Messages, static m => m.VisibleUserText == "SAVED_PROMPT");
         if (!validBackup)
         {
-            Assert.True(state.Composer.FreeHandReadOnly);
+            Assert.True(state.Composer.InProcessReadOnly);
             Assert.False(state.Composer.CanSend);
             Assert.Equal(AppLangResources.Get(AppLangResourceKind.FreeHandRestoreFailed), state.ErrorBanner);
             Assert.Equal("{broken", await File.ReadAllTextAsync(transcript, ct));
             return;
         }
 
-        Assert.False(state.Composer.FreeHandReadOnly);
+        Assert.False(state.Composer.InProcessReadOnly);
         Assert.True(state.Composer.CanSend);
         Assert.Null(state.ErrorBanner);
         await controller.SendPromptAsync(state.Composer.InputText, cancellationToken: ct);
@@ -310,11 +310,11 @@ public sealed partial class FreeHandExecutionTests
         var transcript = Assert.Single(Directory.GetFiles(host.Root, "transcript.json", SearchOption.AllDirectories));
         File.Delete(transcript);
         await Assert.ThrowsAsync<InvalidOperationException>(() => controller.SendPromptAsync("lost question", cancellationToken: ct));
-        Assert.True(controller.State.Composer.FreeHandReadOnly);
+        Assert.True(controller.State.Composer.InProcessReadOnly);
         Assert.False(controller.CanSuspendForIdle());
         Assert.Single(server.Requests);
-        await controller.RestoreFreeHandBackupAsync(ct);
-        Assert.False(controller.State.Composer.FreeHandReadOnly);
+        await controller.RestoreInProcessBackupAsync(ct);
+        Assert.False(controller.State.Composer.InProcessReadOnly);
         await controller.SendPromptAsync("later", cancellationToken: ct);
         Assert.Contains("saved question", server.Requests[1].GetRawText());
         Assert.DoesNotContain("lost question", server.Requests[1].GetRawText());

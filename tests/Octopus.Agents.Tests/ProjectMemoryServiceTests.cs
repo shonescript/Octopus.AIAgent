@@ -14,6 +14,112 @@ public sealed class ProjectMemoryServiceTests : IDisposable
     }
 
     [Fact]
+    public void AgentMemory_PreviewsBothGlobalStoresAndWorktreeRules_WithoutWritingOrExpandingPointers()
+    {
+        var data = Path.Combine(_root, "data");
+        var project = Path.Combine(_root, "project");
+        var other = Path.Combine(_root, "other");
+        var service = new ProjectMemoryService(Path.Combine(data, "memory", "global.md"));
+        Assert.Empty(AgentMemory.Read(service, data, project));
+        Assert.Empty(Directory.GetFileSystemEntries(_root));
+        Directory.CreateDirectory(project);
+        Directory.CreateDirectory(other);
+        var instructions = Path.Combine(project, "AGENTS.md");
+        File.WriteAllText(instructions, "Use English");
+        Assert.True(service.SaveAndSync(project, "Global", "Project").Succeeded);
+        File.AppendAllText(instructions, "\nKeep this too");
+        var original = File.ReadAllText(instructions);
+        File.WriteAllText(Path.Combine(data, "MEMORY.md"), "From settings");
+        File.WriteAllText(Path.Combine(project, "CLAUDE.md"), "Ignored");
+        File.WriteAllText(Path.Combine(other, "CLAUDE.md"), "@AGENTS.md");
+        var effective = AgentMemory.Read(service, data, project);
+        Assert.Equal(["memory/global.md", "MEMORY.md", ".octopus/memory.md", "AGENTS.md"], effective.Select(f => f.Source));
+        Assert.Equal(["Global", "From settings", "Project"], effective.Take(3).Select(f => f.Text));
+        Assert.Contains("Use English", effective[3].Text);
+        Assert.Contains("Keep this too", effective[3].Text);
+        Assert.DoesNotContain("memory-ref", effective[3].Text);
+        Assert.Equal(original, File.ReadAllText(instructions));
+        File.WriteAllText(Path.Combine(data, "MEMORY.md"), "Global\r\n");
+        var duplicate = AgentMemory.Preview(service, data, other);
+        Assert.Equal("Global", Assert.Single(duplicate.Fragments).Text);
+        Assert.Contains(new AgentMemoryNotice("MEMORY.md", AgentMemoryIssue.Duplicate), duplicate.Notices);
+        Assert.Contains(new AgentMemoryNotice("CLAUDE.md", AgentMemoryIssue.Pointer), duplicate.Notices);
+        File.WriteAllText(Path.Combine(other, "CLAUDE.md"), "Alternate\n@another.md");
+        var fallback = AgentMemory.Read(service, data, other);
+        Assert.Equal(["Global", "Alternate\n@another.md"], fallback.Select(f => f.Text));
+        Assert.Equal("CLAUDE.md", fallback[1].Source);
+        Assert.Equal(effective[0].Version, fallback[0].Version);
+    }
+
+    [Fact]
+    public void AgentMemory_IgnoresManagedStubsAndInvalidOrOversizedResources()
+    {
+        var project = Path.Combine(_root, "project");
+        Directory.CreateDirectory(project);
+        var service = new ProjectMemoryService(Path.Combine(_root, "memory", "global.md"));
+        Assert.True(service.SaveAndSync(project, "", "Only project text").Succeeded);
+        File.WriteAllBytes(Path.Combine(_root, "MEMORY.md"), [0xff, 0xfe]);
+        File.WriteAllText(service.GlobalMemoryPath, new string('a', AgentResourceFile.MaximumBytes + 1));
+        var preview = AgentMemory.Preview(service, _root, project);
+        Assert.Equal("Only project text", Assert.Single(preview.Fragments).Text);
+        Assert.Contains(new AgentMemoryNotice("memory/global.md", AgentMemoryIssue.TooLarge), preview.Notices);
+        Assert.Contains(new AgentMemoryNotice("MEMORY.md", AgentMemoryIssue.Unreadable), preview.Notices);
+        Assert.Contains(new AgentMemoryNotice("AGENTS.md", AgentMemoryIssue.Pointer), preview.Notices);
+        File.AppendAllText(Path.Combine(project, "AGENTS.md"), "\nPreserve real instructions");
+        Assert.Equal("Preserve real instructions", AgentMemory.Read(service, _root, project)[1].Text);
+        Assert.Null(AgentResourceFile.Read(project, Path.Combine(_root, "MEMORY.md")));
+    }
+
+    [Fact]
+    public void AgentMemory_DoesNotReadThroughLinkedProjectFilesOrFolders()
+    {
+        var service = new ProjectMemoryService(Path.Combine(_root, "memory", "global.md"));
+        var project = Directory.CreateDirectory(Path.Combine(_root, "project")).FullName;
+        var other = Directory.CreateDirectory(Path.Combine(_root, "other")).FullName;
+        var outside = Path.Combine(other, "memory.md");
+        File.WriteAllText(outside, "Other project");
+        File.WriteAllText(Path.Combine(project, "CLAUDE.md"), "In scope");
+        try
+        {
+            Directory.CreateSymbolicLink(Path.Combine(project, ".octopus"), other);
+            File.CreateSymbolicLink(Path.Combine(project, "AGENTS.md"), outside);
+        }
+        catch (Exception e) when (e is UnauthorizedAccessException || e.HResult == unchecked((int)0x80070522))
+        {
+            Assert.Skip("The account cannot create symbolic links.");
+        }
+        var preview = AgentMemory.Preview(service, _root, project);
+        var fragment = Assert.Single(preview.Fragments);
+        Assert.Equal("CLAUDE.md", fragment.Source);
+        Assert.Equal("In scope", fragment.Text);
+        Assert.Contains(new AgentMemoryNotice(".octopus/memory.md", AgentMemoryIssue.UnsafePath), preview.Notices);
+        Assert.Contains(new AgentMemoryNotice("AGENTS.md", AgentMemoryIssue.UnsafePath), preview.Notices);
+        Assert.Contains(new AgentMemoryNotice("CLAUDE.md", AgentMemoryIssue.Fallback), preview.Notices);
+    }
+
+    [Theory]
+    [InlineData("AGENTS.md")]
+    [InlineData("CLAUDE.md")]
+    public void AgentMemory_ReadsOnlyTheInstructionPrefixAndReportsItsSource(string file)
+    {
+        var service = new ProjectMemoryService(Path.Combine(_root, "memory", "global.md"));
+        var path = Path.Combine(_root, file);
+        var prefix = new string('文', AgentMemory.InstructionLimit);
+        File.WriteAllText(path, "\uFEFF" + prefix);
+        var exact = AgentMemory.Preview(service, _root, _root);
+        Assert.Equal(prefix, Assert.Single(exact.Fragments).Text);
+        Assert.DoesNotContain(exact.Notices, n => n.Issue == AgentMemoryIssue.Truncated);
+
+        File.AppendAllText(path, new string('x', AgentResourceFile.MaximumBytes));
+        var preview = AgentMemory.Preview(service, _root, _root);
+        Assert.Equal(prefix, Assert.Single(preview.Fragments).Text);
+        Assert.Contains(new AgentMemoryNotice(file, AgentMemoryIssue.Truncated), preview.Notices);
+
+        File.WriteAllText(path, prefix[..^1] + "🐙");
+        Assert.Equal(prefix[..^1], Assert.Single(AgentMemory.Read(service, _root, _root)).Text);
+    }
+
+    [Fact]
     public void Issue79_ReferenceMode_NeverOverwritesUserAgentsMd_And_IsIdempotent()
     {
         var globalPath = Path.Combine(_root, "data", "memory", "global.md");

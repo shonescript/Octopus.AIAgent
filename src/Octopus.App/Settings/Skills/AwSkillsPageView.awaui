@@ -1,7 +1,10 @@
 @using global::AwAUI.Platform
+@using global::Octopus.Agents.Memory
+@using global::Octopus.App.AgentGui.AiAgent
 @using global::Octopus.App.Platform
 @using global::Octopus.Core.Settings
 @using global::Octopus.Platform
+@using global::Octopus.Plugins.Catalog
 @using global::Octopus.Plugins.Customizations
 @using global::Octopus.Plugins.Skills
 @using global::Octopus.Storage
@@ -298,11 +301,15 @@
                         {
                             var captured = skill;
                             var isConfirmingDelete = string.Equals(PendingDeletePath, captured.SourcePath, StringComparison.OrdinalIgnoreCase);
-                            <div @key="@captured.SourcePath" class="octo-settings-list-row" data-slot="skill-row">
+                            <div @key="@captured.SourcePath" class="octo-settings-list-row" data-slot="skill-row" data-skill-id="@captured.Id">
                                 <div class="octo-settings-row-info">
                                     <div class="octo-row-inline" style="gap: 6px;">
                                         <text style="font-weight: 600; font-size: var(--arc-type-sm);">@captured.DisplayName</text>
                                         <AwA.Arc.Badge Variant="BadgeVariant.Secondary">@captured.ScopeLabel</AwA.Arc.Badge>
+                                        @if (captured.Shadowed)
+                                        {
+                                            <AwA.Arc.Badge Variant="BadgeVariant.Secondary">@AppLangResources.Get(AppLangResourceKind.AiAgentSkillShadowed)</AwA.Arc.Badge>
+                                        }
                                     </div>
                                     @if (!string.IsNullOrWhiteSpace(captured.Description))
                                     {
@@ -311,7 +318,7 @@
                                     <text class="octo-settings-mono">@captured.SourcePath</text>
                                 </div>
                                 <div class="octo-settings-row-control" style="gap: 6px;">
-                                    @if (isConfirmingDelete)
+                                    @if (isConfirmingDelete && !captured.ReadOnly)
                                     {
                                         <AwA.Arc.Button Variant="ButtonVariant.Danger" Size="ControlSize.Small" OnClick="@(_ => DeleteSkillItem(captured))">
                                             @AwSettingsText.Bi("确认删除", "Confirm")
@@ -325,12 +332,15 @@
                                         <AwA.Arc.Button Variant="ButtonVariant.Ghost" Size="ControlSize.Small" OnClick="@(_ => RevealSkillFolder(captured.SourcePath))">
                                             <Icon Document="@ArcIcons.FolderOpen" Size="13px" />
                                         </AwA.Arc.Button>
-                                        <AwA.Arc.Button Variant="ButtonVariant.Secondary" Size="ControlSize.Small" OnClick="@(_ => EditExistingSkill(captured))">
-                                            @AwSettingsText.Bi("编辑", "Edit")
-                                        </AwA.Arc.Button>
-                                        <AwA.Arc.Button Variant="ButtonVariant.Ghost" Size="ControlSize.Small" OnClick="@(_ => PendingDeletePath = captured.SourcePath)">
-                                            <Icon Document="@ArcIcons.Trash2" Size="13px" />
-                                        </AwA.Arc.Button>
+                                        @if (!captured.ReadOnly)
+                                        {
+                                            <AwA.Arc.Button Variant="ButtonVariant.Secondary" Size="ControlSize.Small" OnClick="@(_ => EditExistingSkill(captured))">
+                                                @AwSettingsText.Bi("编辑", "Edit")
+                                            </AwA.Arc.Button>
+                                            <AwA.Arc.Button Variant="ButtonVariant.Ghost" Size="ControlSize.Small" OnClick="@(_ => PendingDeletePath = captured.SourcePath)">
+                                                <Icon Document="@ArcIcons.Trash2" Size="13px" />
+                                            </AwA.Arc.Button>
+                                        }
                                     }
                                 </div>
                             </div>
@@ -367,11 +377,31 @@
                         <Icon Document="@ArcIcons.FolderOpen" Size="13px" />
                         <span>@AwSettingsText.Bi("打开位置", "Reveal")</span>
                     </AwA.Arc.Button>
-                    <AwA.Arc.Button Variant="ButtonVariant.Primary" Size="ControlSize.Small" OnClick="OnSaveMemory">
+                    <AwA.Arc.Button Variant="ButtonVariant.Primary" Size="ControlSize.Small" Disabled="@(!CanSaveMemory)" OnClick="OnSaveMemory">
                         @AppLangResources.Get(AppLangResourceKind.Save)
                     </AwA.Arc.Button>
                 </div>
             </div>
+        </div>
+        <div class="octo-settings-card" data-slot="aiagent-memory-preview">
+            <text class="octo-settings-section-label">@AppLangResources.Get(AppLangResourceKind.AiAgentMemoryPreview)</text>
+            @if (_memoryPreview.Count == 0)
+            {
+                <text class="octo-settings-row-desc">@AppLangResources.Get(AppLangResourceKind.AiAgentNoMemory)</text>
+            }
+            @foreach (var notice in _memoryNotices)
+            {
+                <text @key="@notice" class="octo-settings-row-desc" data-slot="aiagent-memory-notice">@notice</text>
+            }
+            @foreach (var fragment in _memoryPreview)
+            {
+                <div @key="@fragment.Source" class="octo-col" style="gap: 4px;" data-memory-source="@fragment.Source">
+                    <text class="octo-settings-mono">@fragment.Source</text>
+                    <div class="octo-settings-card-muted" style="max-height: 180px; overflow-y: auto; padding: 8px 12px;">
+                        <text style="white-space: pre-wrap;">@fragment.Text</text>
+                    </div>
+                </div>
+            }
         </div>
     }
     else
@@ -390,7 +420,10 @@
         string ScopeLabel,
         string Description,
         string SourcePath,
-        bool IsLibraryManaged = false);
+        bool IsLibraryManaged = false,
+        bool ReadOnly = false,
+        bool Shadowed = false,
+        string Id = "");
 
     public ISettingsStore? Settings { get; set; }
 
@@ -478,6 +511,10 @@
     private int _revision;
 
     private readonly List<SkillItem> _skills = [];
+    private IReadOnlyList<AgentMemoryFragment> _memoryPreview = [];
+    private IReadOnlyList<string> _memoryNotices = [];
+    private string? _loadedMemoryPath;
+    private bool CanSaveMemory => _loadedMemoryPath == ResolvedMemoryPath;
     private string _editorSourceTag = "local";
     private string _editingSourcePath = "";
     private bool _editingIsLibraryManaged;
@@ -591,8 +628,8 @@
             ActiveTab = InitialTab;
         }
 
-        ScanSkills();
-        LoadMemoryFile();
+        if (ActiveTab == "skills") ScanSkills();
+        if (ActiveTab == "memory") LoadMemoryFile();
         AppLangResources.LanguageChanged += OnLanguageChanged;
     }
 
@@ -618,58 +655,31 @@
         {
             LoadMemoryFile();
         }
+        else if (tabKey == "skills")
+        {
+            ScanSkills();
+        }
     }
 
     public void ScanSkills()
     {
         _skills.Clear();
-        var seenPaths = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-
-        if (EffectiveCustomizationService is { } service)
+        if (EffectiveCustomizationService is not null || SkillLibraryService is not null)
         {
-            var locations = EffectiveSettings?.Current.Agents.Customizations.SkillLocations
-                ?? AgentCustomizationSettings.CreateLocations(AgentCustomizationSettings.DefaultSkillLocations);
-            var enabledPaths = locations.Where(static l => l.Enabled).Select(static l => l.Path);
-            var discovered = service.Discover(CustomizationKind.Skill, enabledPaths, ProjectRoot);
+            var discovered = AiAgentResources.DiscoverSkills(ProjectRoot, EffectiveCustomizationService, EffectiveSettings, GetOrCreateSkillLibrary(),
+                AwSettingsServices.Resolve<IPluginCatalog>(null), AwSettingsServices.Resolve<IPluginStateStore>(null));
             foreach (var item in discovered)
             {
                 var isProject = item.Scope == SkillInstallScope.ProjectLocal;
-                var normalizedPath = NormalizePathKey(item.SourcePath);
-                if (seenPaths.Add(normalizedPath))
+                var label = item.Origin switch
                 {
-                    _skills.Add(new SkillItem(
-                        item.Name,
-                        item.DisplayName,
-                        isProject ? "project" : "global",
-                        isProject ? AwSettingsText.Bi("项目", "Project") : AwSettingsText.Bi("用户", "User"),
-                        item.Description ?? "",
-                        item.SourcePath));
-                }
-            }
-        }
-
-        // Also include skills managed by ISkillLibraryService (e.g. imported via folder/zip/URL)
-        if (AwSettingsServices.Resolve(SkillLibraryService) is { } explicitLib || _ownedLibrary is not null)
-        {
-            var lib = AwSettingsServices.Resolve(SkillLibraryService) ?? _ownedLibrary;
-            if (lib is not null)
-            {
-                foreach (var entry in lib.ListSkills(ProjectRoot))
-                {
-                    var key = NormalizePathKey(entry.DirectoryPath);
-                    if (seenPaths.Add(key))
-                    {
-                        var isProject = entry.Scope == SkillInstallScope.ProjectLocal;
-                        _skills.Add(new SkillItem(
-                            entry.Slug,
-                            entry.Name,
-                            isProject ? "project" : "global",
-                            isProject ? AwSettingsText.Bi("项目", "Project") : AwSettingsText.Bi("用户", "User"),
-                            entry.Description,
-                            entry.DirectoryPath,
-                            IsLibraryManaged: true));
-                    }
-                }
+                    AgentSkillOrigin.Builtin => AppLangResources.Get(AppLangResourceKind.AiAgentSkillBuiltin),
+                    AgentSkillOrigin.Plugin => AppLangResources.Get(AppLangResourceKind.AiAgentSkillPlugin) + " · " + item.Source["plugin/".Length..],
+                    _ => isProject ? AwSettingsText.Bi("项目", "Project") : AwSettingsText.Bi("用户", "User"),
+                };
+                _skills.Add(new SkillItem(item.Name, item.DisplayName, isProject ? "project" : "global", label,
+                    item.Description, item.DirectoryPath, item.Origin == AgentSkillOrigin.Library,
+                    item.Origin is AgentSkillOrigin.Builtin or AgentSkillOrigin.Plugin, !item.IsDefault, item.Id));
             }
         }
 
@@ -736,42 +746,25 @@
 
     private void EditExistingSkill(SkillItem item)
     {
+        if (item.ReadOnly) return;
+        var content = AgentResourceFile.Read(item.SourcePath, Path.Combine(item.SourcePath, "SKILL.md"));
+        if (content is null)
+        {
+            ErrorMessage = AppLangResources.Get(AppLangResourceKind.FileUnreadable);
+            return;
+        }
         _editingSourcePath = item.SourcePath;
         _editingIsLibraryManaged = item.IsLibraryManaged;
-        EditorName = item.Name;
-        EditorVersion = "1.0.0";
         EditorScope = item.Scope;
-        EditorDescription = item.Description;
-        _editorSourceTag = "local";
         EditorViewMode = "edit";
         ConfirmDeleteInEditor = false;
         PendingDeletePath = "";
-
-        try
-        {
-            var skillFile = File.Exists(item.SourcePath) ? item.SourcePath : Path.Combine(item.SourcePath, "SKILL.md");
-            if (File.Exists(skillFile))
-            {
-                // Parse with SkillMarkdownCodec so YAML frontmatter (---...---) is stripped from EditorBody
-                // and does not duplicate on subsequent saves.
-                var parsed = SkillMarkdownCodec.Parse(File.ReadAllText(skillFile), item.Name);
-                EditorName = parsed.Name;
-                EditorDescription = string.IsNullOrWhiteSpace(parsed.Description) ? item.Description : parsed.Description;
-                EditorVersion = string.IsNullOrWhiteSpace(parsed.Version) ? "1.0.0" : parsed.Version;
-                _editorSourceTag = string.IsNullOrWhiteSpace(parsed.Source) ? "local" : parsed.Source;
-                EditorBody = parsed.Body;
-            }
-            else
-            {
-                EditorBody = "";
-            }
-        }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
-        {
-            EditorBody = "";
-            ErrorMessage = ex.Message;
-        }
-
+        var parsed = SkillMarkdownCodec.Parse(content, item.Name);
+        EditorName = parsed.Name;
+        EditorDescription = string.IsNullOrWhiteSpace(parsed.Description) ? item.Description : parsed.Description;
+        EditorVersion = string.IsNullOrWhiteSpace(parsed.Version) ? "1.0.0" : parsed.Version;
+        _editorSourceTag = string.IsNullOrWhiteSpace(parsed.Source) ? "local" : parsed.Source;
+        EditorBody = parsed.Body;
         IsEditingSkill = true;
     }
 
@@ -846,12 +839,13 @@
 
     private void DeleteSkillItem(SkillItem item)
     {
+        if (item.ReadOnly) return;
         PendingDeletePath = "";
         try
         {
             var deleted = false;
             var scope = item.Scope == "project" ? SkillInstallScope.ProjectLocal : SkillInstallScope.UserGlobal;
-            if (item.IsLibraryManaged || AwSettingsServices.Resolve(SkillLibraryService) is not null)
+            if (item.IsLibraryManaged)
             {
                 var lib = GetOrCreateSkillLibrary();
                 deleted = lib.DeleteSkill(item.Name, scope, ProjectRoot, removeFromTargets: false);
@@ -1129,17 +1123,6 @@
         }
     }
 
-    private static string NormalizePathKey(string path)
-    {
-        var trimmed = Path.TrimEndingDirectorySeparator(path.Trim());
-        if (Path.GetFileName(trimmed).Equals("SKILL.md", StringComparison.OrdinalIgnoreCase))
-        {
-            trimmed = Path.GetDirectoryName(trimmed) ?? trimmed;
-        }
-
-        return trimmed;
-    }
-
     private void RevealSkillFolder(string path)
     {
         if (string.IsNullOrWhiteSpace(path))
@@ -1166,15 +1149,15 @@
     private void LoadMemoryFile()
     {
         var path = ResolvedMemoryPath;
-        try
+        var content = File.Exists(path) ? AgentResourceFile.Read(Path.GetDirectoryName(path) ?? "", path) : "";
+        _loadedMemoryPath = content is null ? null : path;
+        MemoryContent = content ?? "";
+        ErrorMessage = content is null ? AppLangResources.Get(AppLangResourceKind.FileUnreadable) : "";
+        if (AwSettingsServices.Resolve<AiAgentResources>(null) is { } resources)
         {
-            MemoryContent = File.Exists(path) ? File.ReadAllText(path) : "";
+            (_memoryPreview, _memoryNotices) = resources.PreviewMemory(ProjectRoot);
         }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
-        {
-            MemoryContent = "";
-            ErrorMessage = ex.Message;
-        }
+        Revision++;
     }
 
     private void OnRevealMemoryFile(global::AwAUI.UI.PointerEvent _)
@@ -1189,6 +1172,7 @@
 
     private void OnSaveMemory(global::AwAUI.UI.PointerEvent _)
     {
+        if (!CanSaveMemory) return;
         var target = ResolvedMemoryPath;
         try
         {
@@ -1199,6 +1183,7 @@
             }
 
             File.WriteAllText(target, MemoryContent);
+            LoadMemoryFile();
             ErrorMessage = "";
             Feedback = AwSettingsText.Bi($"已保存记忆文件：{Path.GetFileName(target)}", $"Saved memory file: {Path.GetFileName(target)}");
         }

@@ -750,7 +750,7 @@ public sealed class AgentGuiAwTests
         using var app = AwTestApp.Fresh();
         var tray = new AwActivityTrayState { IsExpanded = true };
         var id = Guid.NewGuid().ToString("N");
-        var shell = new AwBackgroundShellItem(id, "watch", "Running", IsRunning: true) { IsFreeHandJob = true };
+        var shell = new AwBackgroundShellItem(id, "watch", "Running", IsRunning: true) { IsInProcessJob = true };
         tray.BackgroundShells.Add(shell);
         string? stopped = null;
         var view = new AwActivityTrayView

@@ -5,7 +5,7 @@ using Octopus.Agents;
 using Octopus.Agents.Providers;
 using Octopus.App.Activity;
 using Octopus.App.AgentGui;
-using Octopus.App.AgentGui.FreeHand;
+using Octopus.App.AgentGui.InProcess;
 using Octopus.App.AgentGui.Live;
 using Octopus.App.Composition;
 using Octopus.App.Localization;
@@ -69,7 +69,7 @@ public sealed class FreeHandDesktopTests
         });
         runtime.Settings.Update(static s => s.Agents.DefaultPermission = PermissionModes.Full);
         Assert.Null(AwAppHost.Get<IAgentCatalog>().Find("freehand"));
-        Assert.True(runtime.CanUseFreeHand(worktree.Id));
+        Assert.True(runtime.CanUseInProcess(worktree.Id));
         var pane = runtime.OpenAgentTab("FreeHAND", workspaceId: worktree.Id, launch: new()
         {
             Model = "first-model",
@@ -88,7 +88,7 @@ public sealed class FreeHandDesktopTests
         Assert.Null(controller.AccountEnvironment);
         Assert.Equal(backend, controller.LaunchedBackendRef);
         Assert.Equal(backend, Assert.Single(view.State.Composer.EnginePicker.Backends).BackendRef);
-        Assert.True(view.State.Composer.FreeHandModelReady);
+        Assert.True(view.State.Composer.InProcessModelReady);
         Assert.True(view.State.Composer.ShowModelSelector);
         Assert.Equal(PermissionModes.Default, view.State.Composer.SelectedPermissionId);
         Assert.Equal(AppLangResources.Get(AppLangResourceKind.FreeHandAskEveryTime), view.State.Composer.SelectedPermissionStop.Label);
@@ -170,7 +170,7 @@ public sealed class FreeHandDesktopTests
         Assert.Equal(0, external.CreateCount);
 
         worktree.Device = new() { HostId = "other" };
-        Assert.False(runtime.CanUseFreeHand(worktree.Id));
+        Assert.False(runtime.CanUseInProcess(worktree.Id));
         await Assert.ThrowsAsync<InvalidOperationException>(() => controller.SendPromptAsync("stale", cancellationToken: ct));
         Assert.Equal(0, external.CreateCount);
         Assert.Equal(3, server.Requests.Count);
@@ -367,7 +367,7 @@ public sealed class FreeHandDesktopTests
         Assert.False(await runtime.LoadAgentHistorySessionAsync(other.Id, controller.SessionId, ct));
         Assert.True(AgentBackendRefs.TryParseProvider(first, out var providerId));
         providers.SetEnabled(providerId, false);
-        Assert.False(composer.FreeHandModelReady);
+        Assert.False(composer.InProcessModelReady);
         await Assert.ThrowsAsync<InvalidOperationException>(() => controller.SendPromptAsync("blocked", cancellationToken: ct));
         Assert.Equal(2, server.Requests.Count);
     }
@@ -501,7 +501,7 @@ public sealed class FreeHandDesktopTests
         Assert.Null(runtime.FindAgentSession(item.Id));
         Assert.Equal("old", item.AcpSessionId);
         await using var transport = AwAppHost.Get<IAwAgentTransportFactory>().Create(item.AgentId);
-        var request = new AwAgentTransportStartRequest(item.AgentId, project.Path) { FreeHand = new(project.Id, null, item.Id) };
+        var request = new AwAgentTransportStartRequest(item.AgentId, project.Path) { InProcess = new(project.Id, null, item.Id) };
         var error = await Assert.ThrowsAsync<InvalidOperationException>(() => transport.StartAsync(request, new(), ct));
         Assert.Equal(AppLangResources.Get(AppLangResourceKind.FreeHandDisabled), error.Message);
     }

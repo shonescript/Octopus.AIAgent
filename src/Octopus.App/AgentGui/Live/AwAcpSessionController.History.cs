@@ -1,7 +1,7 @@
 using Octopus.Acp.Protocol;
 using Octopus.Acp.Transport;
 using Octopus.Agents.Sessions;
-using Octopus.App.AgentGui.FreeHand;
+using Octopus.App.AgentGui.InProcess;
 using Octopus.App.Localization;
 
 namespace Octopus.App.AgentGui.Live;
@@ -31,7 +31,7 @@ public sealed partial class AwAcpSessionController
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
         ArgumentNullException.ThrowIfNull(isInFolders);
-        if (IsFreeHand) return await ListFreeHandHistoryPageAsync(cursor, cancellationToken).ConfigureAwait(false);
+        if (IsInProcess) return await ListInProcessHistoryPageAsync(cursor, cancellationToken).ConfigureAwait(false);
 
         var byId = new Dictionary<string, AcpSessionInfo>(StringComparer.Ordinal);
         var nextCursor = cursor;
@@ -88,25 +88,25 @@ public sealed partial class AwAcpSessionController
             nextCursor);
     }
 
-    private async Task<AwSessionHistoryPage> ListFreeHandHistoryPageAsync(string? cursor, CancellationToken cancellationToken)
+    private async Task<AwSessionHistoryPage> ListInProcessHistoryPageAsync(string? cursor, CancellationToken cancellationToken)
     {
         // This index is already scoped to the bound project, worktree and provider, including when disconnected.
-        if (FreeHand is not { BackendRef.Length: > 0 } binding || string.IsNullOrWhiteSpace(AppDataDirectory))
+        if (InProcess is not { BackendRef.Length: > 0 } binding || string.IsNullOrWhiteSpace(AppDataDirectory))
         {
             return new([], null);
         }
 
-        var page = await FreeHandHistory.ListAsync(AppDataDirectory, binding, State.WorkingDirectory, cursor, cancellationToken)
+        var page = await InProcessHistory.ListAsync(AppDataDirectory, binding, State.WorkingDirectory, cursor, cancellationToken)
             .ConfigureAwait(false);
         return new(page.Sessions, page.NextCursor);
     }
 
-    private async Task<bool> LoadFreeHandHistoryAsync(string sessionId, CancellationToken cancellationToken)
+    private async Task<bool> LoadInProcessHistoryAsync(string sessionId, CancellationToken cancellationToken)
     {
         var loaded = false;
         await TrackAgentSwitchAsync(async () =>
         {
-            if (_disposed || FreeHand is not { BackendRef.Length: > 0 } binding || string.IsNullOrWhiteSpace(AppDataDirectory))
+            if (_disposed || InProcess is not { BackendRef.Length: > 0 } binding || string.IsNullOrWhiteSpace(AppDataDirectory))
             {
                 return;
             }
@@ -128,10 +128,10 @@ public sealed partial class AwAcpSessionController
             {
                 // Validate before releasing the current lease or discarding its timeline. Only the session can replay a journal.
                 if (PrepareBackendBeforeConnectAsync is { } prepare) await prepare(cancellationToken).ConfigureAwait(false);
-                await FreeHandHistory.ValidateAsync(AppDataDirectory, binding, State.WorkingDirectory, sessionId, cancellationToken)
+                await InProcessHistory.ValidateAsync(AppDataDirectory, binding, State.WorkingDirectory, sessionId, cancellationToken)
                     .ConfigureAwait(false);
                 cancellationToken.ThrowIfCancellationRequested();
-                if (_disposed || binding != FreeHand) return;
+                if (_disposed || binding != InProcess) return;
 
                 Interlocked.Exchange(ref _pendingInitialPrompt, null);
                 Bridge.ResetTimeline();

@@ -19,6 +19,7 @@ internal sealed class LocalSseFixture : IAsyncDisposable
     internal bool DisconnectBeforeResponse { get; init; }
     internal bool WithholdEndOfStream { get; init; }
     internal Func<CancellationToken, Task>? AfterFirstReplyAsync { get; init; }
+    internal Func<int, JsonElement, string?>? ReplyForRequest { get; init; }
 
     internal LocalSseFixture(params string[] replies)
     {
@@ -48,7 +49,8 @@ internal sealed class LocalSseFixture : IAsyncDisposable
             Xunit.Assert.Equal(length, await reader.ReadBlockAsync(body, cancellationToken));
             Requests.Add(JsonElement.Parse(Encoding.Latin1.GetBytes(body)));
             if (DisconnectBeforeResponse) continue;
-            if (Requests.Count > replies.Length)
+            var reply = ReplyForRequest?.Invoke(Requests.Count - 1, Requests[^1]);
+            if (reply is null && Requests.Count > replies.Length)
             {
                 await stream.WriteAsync(
                     "HTTP/1.1 401 Unauthorized\r\nContent-Length: 12\r\nConnection: close\r\n\r\nprivate-data"u8.ToArray(), cancellationToken);
@@ -57,7 +59,7 @@ internal sealed class LocalSseFixture : IAsyncDisposable
 
             await stream.WriteAsync(
                 "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\n"u8.ToArray(), cancellationToken);
-            await stream.WriteAsync(Encoding.UTF8.GetBytes(replies[Requests.Count - 1]), cancellationToken);
+            await stream.WriteAsync(Encoding.UTF8.GetBytes(reply ?? replies[Requests.Count - 1]), cancellationToken);
             if (Requests.Count == 1 && AfterFirstReplyAsync is { } wait) await wait(cancellationToken);
             if (WithholdEndOfStream) await Task.Delay(Timeout.Infinite, cancellationToken);
         }

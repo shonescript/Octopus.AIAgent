@@ -1,4 +1,4 @@
-using Octopus.App.AgentGui.FreeHand;
+using Octopus.App.AgentGui.InProcess;
 using Octopus.App.Collab;
 using Octopus.Core.Projects;
 using Octopus.Runtime;
@@ -64,7 +64,7 @@ public sealed class AwDesktopSessionHost(
         // if another holder for the same ACP session id is actively mid-turn.
         foreach (var candidate in candidates)
         {
-            if (FreeHandDefinition.IsFreeHand(candidate.AgentId) || candidate.IsBusyForHandoff())
+            if (InProcessAgent.IsBuiltIn(candidate.AgentId) || candidate.IsBusyForHandoff())
             {
                 return SessionHandoffResult.Busy;
             }
@@ -100,17 +100,17 @@ public sealed class AwDesktopSessionHost(
     }
 
     public IAgentConversationTarget? GetOrCreateConversationTarget(Project project, ProjectItem item) =>
-        FreeHandDefinition.IsFreeHand(item.AgentId) ? null : _inner.GetOrCreateConversationTarget(project, item);
+        InProcessAgent.IsBuiltIn(item.AgentId) ? null : _inner.GetOrCreateConversationTarget(project, item);
 
     public IAgentConversationTarget? FindConversationTarget(string itemId) =>
-        FreeHandDefinition.IsFreeHand(_runtimeProvider()?.ProjectService.FindItem(itemId)?.AgentId) ? null : _inner.FindConversationTarget(itemId);
+        InProcessAgent.IsBuiltIn(_runtimeProvider()?.ProjectService.FindItem(itemId)?.AgentId) ? null : _inner.FindConversationTarget(itemId);
 
     public ICollabSessionBridge? GetOrCreateCollabBridge(Project project, ProjectItem item)
     {
-        if (FreeHandDefinition.IsFreeHand(item.AgentId)) return null;
+        if (InProcessAgent.IsBuiltIn(item.AgentId)) return null;
         if (_runtimeProvider()?.FindAgentSession(item.Id) is { } desktopController)
         {
-            return FreeHandDefinition.IsFreeHand(desktopController.AgentId) ? null : desktopController;
+            return InProcessAgent.IsBuiltIn(desktopController.AgentId) ? null : desktopController;
         }
 
         return _inner.GetOrCreateCollabBridge(project, item);
@@ -120,9 +120,9 @@ public sealed class AwDesktopSessionHost(
     {
         if (_runtimeProvider()?.FindAgentSession(itemId) is { } desktopController)
         {
-            return FreeHandDefinition.IsFreeHand(desktopController.AgentId) ? null : desktopController;
+            return InProcessAgent.IsBuiltIn(desktopController.AgentId) ? null : desktopController;
         }
 
-        return FreeHandDefinition.IsFreeHand(_runtimeProvider()?.ProjectService.FindItem(itemId)?.AgentId) ? null : _inner.FindCollabBridge(itemId);
+        return InProcessAgent.IsBuiltIn(_runtimeProvider()?.ProjectService.FindItem(itemId)?.AgentId) ? null : _inner.FindCollabBridge(itemId);
     }
 }

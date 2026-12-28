@@ -29,7 +29,7 @@ public sealed record PluginLaunchAugmentation(
 /// (<c>contributes.mcpTools</c>), plus dynamic/static external MCP server resolution (<c>contributes.mcpServers</c>)
 /// and pre-launch augmentation (<c>contributes.launchContributors</c>) for both ACP GUI and CLI terminal agents.
 /// </summary>
-public sealed class PluginMcpServer : ICollabToolHandler, IPluginMcpAttachmentPlanner, IDisposable
+public sealed partial class PluginMcpServer : ICollabToolHandler, IPluginMcpAttachmentPlanner, IDisposable
 {
     PluginMcpPlan? IPluginMcpAttachmentPlanner.PlanCliAttachment(
         string agentId,
@@ -490,7 +490,8 @@ public sealed class PluginMcpServer : ICollabToolHandler, IPluginMcpAttachmentPl
         }
         catch (Exception ex) when (ex is PluginInvokeException or TimeoutException or OperationCanceledException or JsonException)
         {
-            active.Write(PluginLogLevel.Warn, $"mcpServer {contribution.Id}: {ex.Message}");
+            // A dynamic provider may include credential-bearing headers or URLs in an error.
+            active.Write(PluginLogLevel.Warn, $"mcpServer {contribution.Id}: {ex.GetType().Name}");
             return null;
         }
     }

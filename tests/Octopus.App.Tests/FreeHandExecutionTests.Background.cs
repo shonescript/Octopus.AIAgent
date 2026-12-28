@@ -55,8 +55,8 @@ public sealed partial class FreeHandExecutionTests
         Assert.Equal(2, jobs.Count);
         var two = Assert.Single(jobs, job => job.Id != one.Id);
         Assert.True(two.CanStop);
-        Assert.True(await controller.StopFreeHandJobAsync(one.Id));
-        Assert.False(await controller.StopFreeHandJobAsync(one.Id));
+        Assert.True(await controller.StopInProcessJobAsync(one.Id));
+        Assert.False(await controller.StopInProcessJobAsync(one.Id));
         Assert.True(Assert.Single(jobs, job => job.Id == one.Id).IsStopped);
         Assert.True(Assert.Single(jobs, job => job.Id == two.Id).CanStop);
         Assert.False(controller.CanSuspendForIdle());
@@ -67,7 +67,7 @@ public sealed partial class FreeHandExecutionTests
 
         await controller.ResetForFreshSessionAsync(ct);
         Assert.Empty(jobs);
-        Assert.False(await controller.StopFreeHandJobAsync(two.Id));
+        Assert.False(await controller.StopInProcessJobAsync(two.Id));
         Assert.NotNull(two.OutputFilePath);
         using (File.Open(two.OutputFilePath, FileMode.Open, FileAccess.ReadWrite, FileShare.None)) { }
         Assert.True(await controller.LoadHistorySessionAsync(original, cancellationToken: ct));
@@ -167,8 +167,8 @@ public sealed partial class FreeHandExecutionTests
         await other.SelectPermissionAsync(PermissionModes.Full, ct);
         await other.SendPromptAsync("start", cancellationToken: ct);
         var second = Assert.Single(other.State.ActivityTray.BackgroundShells);
-        Assert.False(await other.StopFreeHandJobAsync(job.Id));
-        Assert.False(await main.StopFreeHandJobAsync(second.Id));
+        Assert.False(await other.StopInProcessJobAsync(job.Id));
+        Assert.False(await main.StopInProcessJobAsync(second.Id));
         var dock = runtime.ActiveProjectDock;
         Assert.NotNull(dock);
         var id = main.SessionId;
@@ -185,7 +185,7 @@ public sealed partial class FreeHandExecutionTests
         var stopped = Assert.Single(reopened.State.ActivityTray.BackgroundShells);
         Assert.Equal(job.Id, stopped.Id);
         Assert.True(stopped.IsStopped);
-        Assert.True(await other.StopFreeHandJobAsync(second.Id));
+        Assert.True(await other.StopInProcessJobAsync(second.Id));
         Assert.Equal(2, shell.Calls.Count);
     }
 
@@ -215,7 +215,7 @@ public sealed partial class FreeHandExecutionTests
         Assert.False(controller.Bridge.TryApprove(pending.Id));
         Assert.True(Assert.Single(jobs, job => job.Id != old.Id).IsStopped);
         Assert.True(Assert.Single(jobs, job => job.Id == old.Id).IsRunning);
-        Assert.True(await controller.StopFreeHandJobAsync(old.Id));
+        Assert.True(await controller.StopInProcessJobAsync(old.Id));
         Assert.Equal(2, shell.Calls.Count);
     }
 

@@ -2,11 +2,12 @@ using AwAUI;
 using Microsoft.Extensions.DependencyInjection;
 using Octopus.Agents;
 using Octopus.Agents.Providers;
-using Octopus.App.AgentGui.FreeHand;
+using Octopus.App.AgentGui.InProcess;
 using Octopus.App.AgentLauncher;
 using Octopus.App.Common.Icons;
 using Octopus.App.Composition;
 using Octopus.App.Localization;
+using Octopus.App.Settings.Mcp;
 using Octopus.App.Shell;
 using Octopus.Core.Agents;
 using Octopus.Core.Projects;
@@ -65,18 +66,18 @@ public sealed class FreeHandCatalogTests
         }
 
         Assert.Null(item.Launch?.AccountId);
-        Assert.NotNull(runtime.FindAgentSession(item.Id)?.FreeHand);
+        Assert.NotNull(runtime.FindAgentSession(item.Id)?.InProcess);
     }
 
     [Fact]
-    public void Desktop_adds_one_in_process_definition_and_leaves_the_shared_catalog_unchanged()
+    public void Desktop_adds_two_in_process_definitions_and_leaves_the_shared_catalog_unchanged()
     {
         using var session = AwTestApp.Fresh();
         var shared = new AgentCatalog(session.Paths);
         using var desktop = new DesktopAgentCatalog(shared, enabled: true);
 
         Assert.Null(shared.Find("freehand"));
-        Assert.Equal(shared.Definitions.Count + 1, desktop.Definitions.Count);
+        Assert.Equal(shared.Definitions.Count + 2, desktop.Definitions.Count);
         Assert.Same(shared.Find("codex"), desktop.Find("codex"));
         Assert.Same(shared.FindBuiltIn("codex"), desktop.FindBuiltIn("codex"));
         var agent = Assert.Single(desktop.Definitions, static d => d.Id == "freehand");
@@ -95,6 +96,69 @@ public sealed class FreeHandCatalogTests
         Assert.Equal(AcpPermissionStrategy.ClientApproval, agent.Acp?.PermissionStrategy);
         Assert.Equal(PermissionModes.Default, agent.Capabilities.Permission?.Default);
         Assert.Equal([PermissionModes.Default, PermissionModes.Full], agent.GuiPermissionModes());
+    }
+
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(false, true)]
+    [InlineData(true, false)]
+    [InlineData(true, true)]
+    public void Both_desktop_ids_are_reserved_and_only_enabled_AIAgent_receives_MCP_assignments(bool freeHand, bool aiAgent)
+    {
+        using var session = AwTestApp.Fresh();
+        var agents = Directory.CreateDirectory(Path.Combine(session.Paths.DataDirectory, "agents"));
+        File.WriteAllText(Path.Combine(agents.FullName, "custom.json"), """{"id":"AiAgEnT","name":"External CLI"}""");
+        var shared = new AgentCatalog(session.Paths);
+        using var desktop = new DesktopAgentCatalog(shared, freeHand, aiAgent);
+        desktop.Reload();
+        Assert.True(desktop.HasAiAgentConflict);
+        Assert.Equal("External CLI", shared.Find("aiagent")?.Name);
+        Assert.Equal(freeHand, desktop.Find("FREEHAND") is not null);
+        Assert.Equal(aiAgent ? "AIAgent" : null, desktop.Find("AiAgent")?.Name);
+        Assert.Equal(aiAgent, desktop.FindBuiltIn("aiagent") is not null);
+        Assert.Equal(aiAgent ? 1 : 0, desktop.Definitions.Count(d => InProcessAgent.IsAiAgent(d.Id)));
+        var choices = AwMcpWorkbenchLogic.BuildAgentChoices(desktop, null);
+        Assert.DoesNotContain(choices, c => c.Id == "freehand");
+        Assert.Equal(aiAgent, choices.Any(c => c.Id == "aiagent" && c.IsInstalled && !c.SupportsCli));
+        Assert.DoesNotContain(AwMcpWorkbenchLogic.BuildAgentChoices(shared, null), c => InProcessAgent.IsAiAgent(c.Id));
+    }
+
+    [Fact]
+    public void AiAgent_launcher_preserves_inherited_disabled_and_explicit_service_selections()
+    {
+        using var session = AwTestApp.Fresh();
+        using var desktop = new DesktopAgentCatalog(new AgentCatalog(session.Paths), enabled: false, aiAgentEnabled: true);
+        using var store = new JsonProviderStore(session.Paths);
+        store.Update(static document => document.Providers.Add(CreateProvider()));
+        using var providers = new ModelProviderService(store, new MemorySecretStore());
+        var submitted = new List<AwAgentLaunchSpec>();
+        var panel = new AwAgentLaunchPanel
+        {
+            SelectedAgentId = "aiagent",
+            AgentCatalog = desktop,
+            ProviderStore = store,
+            ProviderService = providers,
+            SettingsStore = session.Settings,
+            AiAgentMcpProvider = static () =>
+            [
+                new("docs", "http", "user", "selected", true),
+                new("issues", "stdio", "project", "configured", false),
+            ],
+            OnLaunchSpecRequested = submitted.Add,
+        };
+        using var mounted = session.MountNode(panel, new Size(460, 640));
+        Assert.Null(mounted.FindByAttribute("data-action", "launch-terminal"));
+        Assert.Equal(["docs", "issues"], panel.CurrentMcpChoices.Select(c => c.Id));
+        panel.SelectBackend("provider:direct");
+        panel.LaunchSurface(AgentSurface.Gui);
+        panel.ToggleMcpChoice("docs");
+        panel.LaunchSurface(AgentSurface.Gui);
+        panel.ToggleMcpChoice("issues");
+        panel.LaunchSurface(AgentSurface.Gui);
+        Assert.Equal(3, submitted.Count);
+        Assert.Null(submitted[0].EnabledMcpServerIds);
+        Assert.Empty(Assert.IsAssignableFrom<IReadOnlyList<string>>(submitted[1].EnabledMcpServerIds));
+        Assert.Equal(["issues"], submitted[2].EnabledMcpServerIds);
     }
 
     [Fact]
@@ -116,11 +180,11 @@ public sealed class FreeHandCatalogTests
             Assert.True(desktop.HasFreeHandConflict);
             Assert.Equal("Custom CLI", shared.Find("freehand")?.Name);
             Assert.Equal("FreeHand", desktop.Find("freehand")?.Name);
-            Assert.Single(desktop.Definitions, static d => FreeHandDefinition.IsFreeHand(d.Id));
+            Assert.Single(desktop.Definitions, static d => InProcessAgent.IsFreeHand(d.Id));
             Assert.Contains(desktop.Definitions, static d => d.Id == "other");
             Assert.Null(disabled.Find("freehand"));
             Assert.Null(disabled.FindBuiltIn("freehand"));
-            Assert.DoesNotContain(disabled.Definitions, static d => FreeHandDefinition.IsFreeHand(d.Id));
+            Assert.DoesNotContain(disabled.Definitions, static d => InProcessAgent.IsFreeHand(d.Id));
 
             var menu = new AwLauncherMenuView { AgentCatalog = desktop, Agents = [new("freehand", "FreeHand", true)] };
             using var mounted = session.MountNode(menu, new Size(800, 640));
@@ -268,14 +332,14 @@ public sealed class FreeHandCatalogTests
         using var desktop = new DesktopAgentCatalog(new AgentCatalog(session.Paths), enabled: true);
         using var store = new JsonProviderStore(session.Paths);
         using var providers = new ModelProviderService(store, new MemorySecretStore());
-        var resolver = new FreeHandBackendResolver(desktop, providers);
+        var resolver = new InProcessBackendResolver(desktop, providers);
         var direct = CreateProvider(protocol: protocol);
         var profile = new AgentProfile { DefaultBackend = "provider:other", Model = "other-model" };
         var project = new Project { AgentBackends = { ["freehand"] = "provider:direct" } };
-        Assert.Equal("provider:direct", FreeHandBackendResolver.PreferredBackend(project, profile));
-        Assert.Equal("provider:other", FreeHandBackendResolver.PreferredBackend(null, profile));
-        Assert.Null(FreeHandBackendResolver.PreferredModel("provider:direct", profile));
-        Assert.Equal("other-model", FreeHandBackendResolver.PreferredModel("provider:other", profile));
+        Assert.Equal("provider:direct", InProcessBackendResolver.PreferredBackend(project, profile));
+        Assert.Equal("provider:other", InProcessBackendResolver.PreferredBackend(null, profile));
+        Assert.Null(InProcessBackendResolver.PreferredModel("provider:direct", profile));
+        Assert.Equal("other-model", InProcessBackendResolver.PreferredModel("provider:other", profile));
         store.Update(doc => doc.Providers.Add(direct));
 
         var backend = resolver.Resolve("provider:direct", "model");

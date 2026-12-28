@@ -5,12 +5,13 @@
 @using Octopus.Agents.Mcp
 @using Octopus.Agents.Providers
 @using Octopus.App.AgentGui
-@using Octopus.App.AgentGui.FreeHand
+@using Octopus.App.AgentGui.InProcess
 @using Octopus.App.Common
 @using Octopus.App.Services
 @using Octopus.App.Shell
 @using Octopus.Core.Agents
 @using Octopus.Core.Mcp
+@using Octopus.Core.Projects
 @using Octopus.Core.Settings
 @using Octopus.Storage
 
@@ -36,7 +37,7 @@
     }
 
     <!-- Sandbox execution banner (matches AgentLaunchPanel.axaml:50-65) -->
-    @if (HasSandboxBanner && !IsFreeHand)
+    @if (HasSandboxBanner && !IsInProcess)
     {
         <div class="octopus-launcher-sandbox-banner" data-slot="launcher-sandbox-banner">
             <Icon Document="@ArcIcons.Box" Size="12px" />
@@ -47,7 +48,7 @@
     <div class="octo-col" style="gap: 4px;" data-slot="launcher-backend-section">
         <div class="octo-row-between" style="gap: 6px;">
             <text class="octo-settings-group-header" style="padding: 0;">
-                @AppLangResources.Get(IsFreeHand ? AppLangResourceKind.ProvidersTitle : AppLangResourceKind.BackendSourceLabel)
+                @AppLangResources.Get(IsInProcess ? AppLangResourceKind.ProvidersTitle : AppLangResourceKind.BackendSourceLabel)
             </text>
             @if (CanManageProviders)
             {
@@ -66,13 +67,13 @@
                             Options="@_backendOptions"
                             Size="ControlSize.Small" />
         }
-        @if (IsFreeHand && FreeHandRestriction is { } reason)
+        @if (IsInProcess && InProcessRestriction is { } reason)
         {
             <text class="octo-settings-row-desc" data-slot="launcher-freehand-notice">@AppLangResources.Get(reason)</text>
         }
-        else if (IsFreeHand)
+        else if (IsInProcess)
         {
-            <text class="octo-settings-row-desc">@AppLangResources.Get(AppLangResourceKind.FreeHandBashRisk)</text>
+            <text class="octo-settings-row-desc">@AppLangResources.Get(InProcessAgent.IsAiAgent(_selectedAgentId) ? AppLangResourceKind.AiAgentRisk : AppLangResourceKind.FreeHandBashRisk)</text>
         }
         @if (IsTunnelSelected)
         {
@@ -355,12 +356,12 @@
                     </AwA.Arc.Button>
                 }
 
-                @if (IsFreeHand)
+                @if (IsInProcess)
                 {
                     <AwA.Arc.Button Variant="ButtonVariant.Primary"
                                     Size="ControlSize.Small"
                                     data-action="launch-gui"
-                                    Disabled="@(!CanLaunchFreeHand)"
+                                    Disabled="@(!CanLaunchInProcess)"
                                     OnClick="@(_ => Launch(AgentSurface.Gui))">
                         <Icon Document="@ArcIcons.Play" Size="12px" />
                         <span>@AppLangResources.Get(AppLangResourceKind.LaunchGui)</span>
@@ -440,6 +441,7 @@
     private IAccountStore? _subscribedAccountStore;
     private IProviderStore? _subscribedProviderStore;
     private ISettingsStore? _subscribedSettingsStore;
+    private ITeamConfigService? _subscribedTeamConfig;
     private IAgentCatalog? _subscribedCatalog;
 
     private const string FollowTakeover = "follow-takeover";
@@ -551,6 +553,8 @@
         set => SetDependency(ref _commandCompiler, value);
     }
 
+    public Func<IReadOnlyList<Octopus.Runtime.AiAgent.AiAgentMcpServer>>? AiAgentMcpProvider { get; set; }
+
     public IReadOnlyList<McpServerRecord>? AvailableMcpServers
     {
         get => _availableMcpServers;
@@ -645,28 +649,35 @@
 
     private bool CanManageMcp => OnOpenMcpSettings is not null;
 
-    private bool IsFreeHand => FreeHandDefinition.IsFreeHand(_selectedAgentId);
+    private bool IsInProcess => InProcessAgent.IsBuiltIn(_selectedAgentId);
 
-    private AppLangResourceKind? FreeHandRestriction =>
-        EffectiveCatalog is not DesktopAgentCatalog { Enabled: true } ? AppLangResourceKind.FreeHandDisabled
+    // Worktrees inherit the enforced ceiling and model restrictions of their owning project.
+    private InProcessPolicy LaunchPolicy => InProcessAgent.IsAiAgent(_selectedAgentId)
+        ? new(AwSettingsServices.Resolve<ITeamConfigService>(null)?.ResolveEnforcedPolicy(EffectiveProjects?.Current))
+        : default;
+
+    private AppLangResourceKind? InProcessRestriction =>
+        EffectiveCatalog is not DesktopAgentCatalog catalog || !catalog.IsEnabled(_selectedAgentId) ? AppLangResourceKind.FreeHandDisabled
         : IsSandboxActive ? AppLangResourceKind.FreeHandLocalOnly
+        : LaunchPolicy.Restriction is { } restriction ? restriction
         : SelectedBackend.Length == 0 && _backendOptions.Count > 0 ? AppLangResourceKind.FreeHandSelectModel
         : ResolveActiveProvider() is not { } provider ? AppLangResourceKind.FreeHandProviderUnavailable
-        : !FreeHandBackendResolver.CanSelectModel(provider, SelectedModelId) ? AppLangResourceKind.FreeHandSelectModel
+        : !InProcessBackendResolver.CanSelectModel(provider, SelectedModelId) ? AppLangResourceKind.FreeHandSelectModel
+        : !LaunchPolicy.AllowsModel(SelectedModelId) ? AppLangResourceKind.AiAgentTeamModelRestricted
         : null;
 
-    private bool CanLaunchFreeHand => FreeHandRestriction is null;
+    private bool CanLaunchInProcess => InProcessRestriction is null;
 
-    private bool CanPin => OnPinPreset is not null && (!IsFreeHand || CanLaunchFreeHand);
+    private bool CanPin => OnPinPreset is not null && (!IsInProcess || CanLaunchInProcess);
 
-    private bool IsTunnelSelected => !IsFreeHand && AgentBackendRefs.TryParseTunnel(SelectedBackend, out _);
+    private bool IsTunnelSelected => !IsInProcess && AgentBackendRefs.TryParseTunnel(SelectedBackend, out _);
 
     public bool HasModel
     {
         get
         {
             EnsureSynced();
-            return IsFreeHand ? ResolveActiveProvider() is not null
+            return IsInProcess ? ResolveActiveProvider() is not null
                 : _activeDefinition is null || _activeDefinition.Capabilities.Model is not null;
         }
     }
@@ -742,7 +753,7 @@
 
     private bool ShowMcpSearch => _mcpChoices.Count > 6;
 
-    private bool ShowMcpAcpOnlyHint => HasMcpOptions && SupportsAcp && !McpConfigInjector.SupportsCliInjection(_selectedAgentId);
+    private bool ShowMcpAcpOnlyHint => !IsInProcess && HasMcpOptions && SupportsAcp && !McpConfigInjector.SupportsCliInjection(_selectedAgentId);
 
     private bool IsMcpCustomized => _mcpChoices.Any(static c => c.IsSelected != c.IsDefaultEnabled);
 
@@ -932,12 +943,13 @@
     public void SelectPermission(string permissionId)
     {
         EnsureSynced();
-        if (IsFreeHand && permissionId is not (PermissionModes.Default or PermissionModes.Full))
+        if (IsInProcess && permissionId is not (PermissionModes.Default or PermissionModes.Full))
         {
             return;
         }
 
-        SelectedPermission = string.IsNullOrWhiteSpace(permissionId) ? PermissionModes.Default : permissionId;
+        SelectedPermission = IsInProcess ? LaunchPolicy.Permission(permissionId)
+            : string.IsNullOrWhiteSpace(permissionId) ? PermissionModes.Default : permissionId;
         Invalidate();
     }
 
@@ -1073,6 +1085,9 @@
         _subscribedTakeovers = AwSettingsServices.Resolve(_takeovers);
         if (_subscribedTakeovers is not null) _subscribedTakeovers.Changed += OnTakeoversChanged;
 
+        _subscribedTeamConfig = AwSettingsServices.Resolve<ITeamConfigService>(null);
+        _subscribedTeamConfig?.Changed += OnTeamConfigChanged;
+
         _subscribedSettingsStore = EffectiveSettings;
         if (_subscribedSettingsStore is not null)
         {
@@ -1088,6 +1103,9 @@
 
     private void UnsubscribeStores()
     {
+        _subscribedTeamConfig?.Changed -= OnTeamConfigChanged;
+        _subscribedTeamConfig = null;
+
         if (_subscribedTakeovers is not null)
         {
             _subscribedTakeovers.Changed -= OnTakeoversChanged;
@@ -1120,6 +1138,11 @@
     }
 
     private void OnTakeoversChanged(object? sender, EventArgs e) => AwSettingsUiThread.Post(() => OnExternalStoreChanged(sender, e));
+
+    private void OnTeamConfigChanged(object? sender, EventArgs e) => AwSettingsUiThread.Post(() =>
+    {
+        if (InProcessAgent.IsAiAgent(_selectedAgentId)) OnExternalStoreChanged(sender, e);
+    });
 
     private void OnExternalStoreChanged(object? sender, EventArgs e)
     {
@@ -1198,7 +1221,7 @@
     {
         if (SelectedBackend == FollowTakeover && _takeover is { } managed) return EffectiveProviderService?.Find(managed.ProviderId);
         if (AgentBackendRefs.TryParseProvider(SelectedBackend, out var providerId)
-            || !IsFreeHand && AgentBackendRefs.TryParseTunnel(SelectedBackend, out providerId))
+            || !IsInProcess && AgentBackendRefs.TryParseTunnel(SelectedBackend, out providerId))
         {
             return _compatibleProviders.FirstOrDefault(p => string.Equals(p.Id, providerId, StringComparison.OrdinalIgnoreCase));
         }
@@ -1211,11 +1234,11 @@
         _accounts.Clear();
         _compatibleProviders.Clear();
         _backendOptions.Clear();
-        if (IsFreeHand)
+        if (IsInProcess)
         {
             _takeover = null;
             var source = EffectiveProviderService?.ListProviders() ?? EffectiveProviderStore?.Current.Providers ?? [];
-            _compatibleProviders.AddRange(source.Where(FreeHandBackendResolver.Supports));
+            _compatibleProviders.AddRange(source.Where(InProcessBackendResolver.Supports));
             foreach (var provider in _compatibleProviders)
             {
                 var label = string.IsNullOrWhiteSpace(provider.Name) ? provider.Id : provider.Name;
@@ -1223,7 +1246,7 @@
             }
 
             var requested = preserveSelection && SelectedBackend.Length > 0 ? SelectedBackend
-                : FreeHandBackendResolver.PreferredBackend(EffectiveProjects?.Current, EffectiveSettings?.Current.Agents.ProfileOf(_selectedAgentId));
+                : InProcessBackendResolver.PreferredBackend(EffectiveProjects?.Current, EffectiveSettings?.Current.Agents.ProfileOf(_selectedAgentId), _selectedAgentId);
             // Retain an unavailable choice so a refresh never implicitly redirects the prompt.
             SelectedBackend = requested ?? (_backendOptions.Count == 1 ? _backendOptions[0].Value : "");
             return;
@@ -1373,8 +1396,9 @@
 
         if (activeProvider is not null)
         {
-            var providerModels = EngineRules.ProviderModels(activeProvider);
-            if (!IsFreeHand)
+            var policy = LaunchPolicy;
+            var providerModels = policy.Models(activeProvider);
+            if (!IsInProcess)
             {
                 _models.Add(new AwLauncherModelOption("", defaultLabel, IsDefault: true));
             }
@@ -1393,11 +1417,12 @@
                     ProviderTag: inferredTag));
             }
 
-            if (IsFreeHand)
+            if (IsInProcess)
             {
-                var preferred = preserveSelection ? SelectedModelId : FreeHandBackendResolver.PreferredModel(SelectedBackend, profile);
+                var preferred = preserveSelection ? SelectedModelId : policy.ForcedModel ?? InProcessBackendResolver.PreferredModel(SelectedBackend, profile);
                 SelectedModelId = string.IsNullOrWhiteSpace(preferred) ? providerModels.FirstOrDefault()?.Id ?? "" : preferred;
-                if (FreeHandBackendResolver.CanSelectModel(activeProvider, SelectedModelId)
+                if (InProcessBackendResolver.CanSelectModel(activeProvider, SelectedModelId)
+                    && policy.AllowsModel(SelectedModelId)
                     && _models.All(m => m.Id != SelectedModelId))
                 {
                     _models.Add(new AwLauncherModelOption(SelectedModelId, SelectedModelId, IsCustom: true));
@@ -1419,7 +1444,7 @@
             return;
         }
 
-        if (IsFreeHand)
+        if (IsInProcess)
         {
             _modelProviderTags.Clear();
             SelectedModelId = "";
@@ -1652,14 +1677,15 @@
     private void RebuildPermissions(bool preserveSelection)
     {
         _permissionOptions.Clear();
-        if (IsFreeHand)
+        if (IsInProcess)
         {
             _permissionOptions.Add(new SelectOption(PermissionModes.Default, AppLangResources.Get(AppLangResourceKind.FreeHandAskEveryTime)));
-            _permissionOptions.Add(new SelectOption(PermissionModes.Full, AppLangResources.Get(AppLangResourceKind.PermissionFull)));
-            if (!preserveSelection || SelectedPermission != PermissionModes.Full)
+            var policy = LaunchPolicy;
+            if (policy.FullAllowed)
             {
-                SelectedPermission = PermissionModes.Default;
+                _permissionOptions.Add(new SelectOption(PermissionModes.Full, AppLangResources.Get(AppLangResourceKind.PermissionFull)));
             }
+            SelectedPermission = policy.Permission(preserveSelection ? SelectedPermission : null);
 
             return;
         }
@@ -1733,8 +1759,19 @@
             : null;
 
         _mcpChoices.Clear();
-        if (IsFreeHand)
+        if (InProcessAgent.IsFreeHand(_selectedAgentId))
         {
+            return;
+        }
+
+        if (InProcessAgent.IsAiAgent(_selectedAgentId) && AiAgentMcpProvider is { } getServers)
+        {
+            foreach (var server in getServers())
+            {
+                var selected = previousSelections?.GetValueOrDefault(server.Name, server.Selected) ?? server.Selected;
+                _mcpChoices.Add(new AwLauncherMcpChoice(server.Name, server.Name, server.Name,
+                    server.Transport.ToUpperInvariant(), server.Source, null, server.Selected, selected));
+            }
             return;
         }
 
@@ -1749,7 +1786,7 @@
         foreach (var candidate in candidates)
         {
             var transport = McpTransportKinds.Normalize(candidate.Record.Transport);
-            var endpointSummary = transport == McpTransportKinds.Stdio
+            var endpointSummary = IsInProcess ? "" : transport == McpTransportKinds.Stdio
                 ? $"{candidate.Record.Command} {string.Join(' ', candidate.Record.Args)}".Trim()
                 : (candidate.Record.Url ?? "");
 
@@ -1781,7 +1818,7 @@
                 : candidate.Record.Id;
 
             _mcpChoices.Add(new AwLauncherMcpChoice(
-                Id: id,
+                Id: IsInProcess ? candidate.NormalizedName : id,
                 NormalizedName: candidate.NormalizedName,
                 DisplayName: string.IsNullOrWhiteSpace(candidate.Record.Name) ? candidate.NormalizedName : candidate.Record.Name,
                 TransportBadge: transport.ToUpperInvariant(),
@@ -1941,7 +1978,7 @@
                 }
 
                 var providerLabel = string.IsNullOrWhiteSpace(other.Name) ? other.Id : other.Name;
-                foreach (var spec in EngineRules.ProviderModels(other))
+                foreach (var spec in LaunchPolicy.Models(other))
                 {
                     if (!spec.Label.Contains(query, StringComparison.OrdinalIgnoreCase)
                         && !spec.Id.Contains(query, StringComparison.OrdinalIgnoreCase)
@@ -1974,7 +2011,8 @@
 
         var allowCustom = _activeDefinition?.Capabilities.Model?.AllowCustom ?? false;
         if (query.Length > 0 && allowCustom && !exactMatch
-            && (!IsFreeHand || ResolveActiveProvider() is { } active && FreeHandBackendResolver.CanSelectModel(active, query)))
+            && (!IsInProcess || ResolveActiveProvider() is { } active && InProcessBackendResolver.CanSelectModel(active, query)
+                && LaunchPolicy.AllowsModel(query)))
         {
             var customIcon = ModelIcons.KeyFor(query, null, null, _selectedAgentId);
             list.Add(new AwLauncherModelOption(
@@ -2143,7 +2181,7 @@
     private void Launch(AgentSurface requestedSurface)
     {
         EnsureSynced();
-        if (IsFreeHand && (requestedSurface != AgentSurface.Gui || !CanLaunchFreeHand))
+        if (IsInProcess && (requestedSurface != AgentSurface.Gui || !CanLaunchInProcess))
         {
             return;
         }
@@ -2160,7 +2198,7 @@
             accountId = parsedAccountId;
         }
 
-        IReadOnlyList<string>? enabledMcpServerIds = HasMcpOptions
+        IReadOnlyList<string>? enabledMcpServerIds = HasMcpOptions && (!IsInProcess || IsMcpCustomized)
             ? _mcpChoices.Where(static c => c.IsSelected).Select(static c => c.Id).ToArray()
             : null;
 

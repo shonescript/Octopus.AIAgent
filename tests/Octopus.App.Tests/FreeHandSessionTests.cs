@@ -4,7 +4,7 @@ using Octopus.Acp.Protocol;
 using Octopus.Acp.Transport;
 using Octopus.Agents;
 using Octopus.App.AgentGui;
-using Octopus.App.AgentGui.FreeHand;
+using Octopus.App.AgentGui.InProcess;
 using Octopus.App.AgentGui.Live;
 using Octopus.App.Collab;
 using Octopus.App.Localization;
@@ -29,7 +29,7 @@ public sealed class FreeHandSessionTests
         var request = new AwAgentTransportStartRequest("freehand", app.Paths.Root);
         await Assert.ThrowsAsync<InvalidOperationException>(() => transport.StartAsync(request, new AcpSessionCallbacks(), ct));
         Assert.False(session.IsConnected);
-        var start = await transport.StartAsync(request with { FreeHand = new("local", null, "tab") }, new AcpSessionCallbacks(), ct);
+        var start = await transport.StartAsync(request with { InProcess = new("local", null, "tab") }, new AcpSessionCallbacks(), ct);
 
         Assert.Equal("new", start.Kind);
         Assert.StartsWith("fh-", start.SessionId, StringComparison.Ordinal);
@@ -169,11 +169,11 @@ public sealed class FreeHandSessionTests
         using var app = AwTestApp.Fresh();
         using var catalog = new DesktopAgentCatalog(new AgentCatalog(app.Paths), enabled: true);
         var state = new AwAgentGuiTabState { AgentId = "freehand", WorkingDirectory = app.Paths.Root };
-        var binding = new FreeHandBinding("local", null, "tab");
+        var binding = new InProcessBinding("local", null, "tab");
         var recording = new RecordingSession();
         var transport = new AwAcpAgentTransport((request, callbacks, _) =>
         {
-            Assert.Same(binding, request.FreeHand);
+            Assert.Same(binding, request.InProcess);
             Assert.Equal(PermissionModes.Default, request.PermissionMode);
             Assert.Null(request.AccountEnvironment);
             Assert.Null(request.ExtraArgs);
@@ -187,7 +187,7 @@ public sealed class FreeHandSessionTests
         {
             ProjectId = binding.ProjectId,
             AppDataDirectory = app.Paths.Root,
-            FreeHand = binding,
+            InProcess = binding,
             ConfiguredInitialPermissionId = PermissionModes.Auto,
             PendingHandoffContext = "do not append",
             BackendExtraArgs = ["--cli-only"],
@@ -236,7 +236,7 @@ public sealed class FreeHandSessionTests
         });
         await using var controller = new AwAcpSessionController(state, transport, catalog, itemId: "tab")
         {
-            FreeHand = new("local", null, "tab"),
+            InProcess = new("local", null, "tab"),
             ConfiguredInitialPermissionId = PermissionModes.Default,
         };
         var starting = controller.StartAsync(cancellationToken: ct);
@@ -257,15 +257,15 @@ public sealed class FreeHandSessionTests
         internal int SecretReads { get; private set; }
         internal string Endpoint { get; set; } = "https://example.invalid";
 
-        internal FreeHandSession CreateSession(string root) => new(Resolve("model"), root, root, Resolve, ReadSecretAsync, this);
+        internal InProcessSession CreateSession(string root) => new(Resolve("model"), root, root, Resolve, ReadSecretAsync, this);
 
-        private FreeHandBackend Resolve(string? model) =>
+        private InProcessBackend Resolve(string? model) =>
             new(BackendRef: "provider:p", ProviderId: "p", DisplayName: "Provider", Protocol: ProviderProtocol.OpenAIResponses,
                 Endpoint: Endpoint, ModelId: model ?? "model",
                 Models: [new("model", "Model", null, "Provider"), new("other", "Other", null, "Provider")],
                 Headers: new Dictionary<string, string>());
 
-        private Task<string?> ReadSecretAsync(FreeHandBackend backend, CancellationToken cancellationToken)
+        private Task<string?> ReadSecretAsync(InProcessBackend backend, CancellationToken cancellationToken)
         {
             SecretReads++;
             return Task.FromResult<string?>(null);
@@ -288,9 +288,9 @@ public sealed class FreeHandSessionTests
         }
     }
 
-    private sealed class RecordingSession : IAcpSession, IFreeHandPromptSession
+    private sealed class RecordingSession : IAcpSession, IInProcessPromptSession
     {
-        public List<FreeHandSubmission> Submissions { get; } = [];
+        public List<InProcessSubmission> Submissions { get; } = [];
         public event Action<AcpRuntimeEvent>? EventReceived;
         public bool IsConnected { get; private set; }
         public string SessionId => "recording";
@@ -310,7 +310,7 @@ public sealed class FreeHandSessionTests
             return Task.FromResult(new AcpSessionStartResult { SessionId = SessionId });
         }
 
-        public Task<AcpPromptResult> SubmitAsync(FreeHandSubmission submission, Action? onPromptWritten, CancellationToken cancellationToken)
+        public Task<AcpPromptResult> SubmitAsync(InProcessSubmission submission, Action? onPromptWritten, CancellationToken cancellationToken)
         {
             Submissions.Add(submission);
             onPromptWritten?.Invoke();

@@ -1,0 +1,74 @@
+using System.Buffers;
+using System.Text.Json;
+
+namespace Octopus.FreeHand.Model;
+
+internal static class ToolArguments
+{
+    internal static JsonElement Encode(IDictionary<string, object?> arguments)
+    {
+        var buffer = new ArrayBufferWriter<byte>();
+        using (var writer = new Utf8JsonWriter(buffer))
+        {
+            writer.WriteStartObject();
+            foreach (var (name, value) in arguments)
+            {
+                writer.WritePropertyName(name);
+                if (value is JsonElement element) element.WriteTo(writer);
+                else if (value is null) writer.WriteNullValue();
+                else throw new InvalidDataException("Unexpected argument representation.");
+            }
+            writer.WriteEndObject();
+        }
+        return JsonElement.Parse(buffer.WrittenSpan, new JsonDocumentOptions { AllowDuplicateProperties = false });
+    }
+
+    // A text sanitizer can truncate JSON lines. Apply it to individual values and mask credential fields in full.
+    internal static JsonElement Sanitize(JsonElement arguments, Func<string, string>? clean)
+    {
+        var buffer = new ArrayBufferWriter<byte>();
+        using (var writer = new Utf8JsonWriter(buffer))
+        {
+            WriteValue(writer, arguments, clean);
+        }
+        return JsonElement.Parse(buffer.WrittenSpan);
+    }
+
+    private static void WriteValue(Utf8JsonWriter writer, JsonElement value, Func<string, string>? clean)
+    {
+        switch (value.ValueKind)
+        {
+            case JsonValueKind.Object:
+                writer.WriteStartObject();
+                foreach (var property in value.EnumerateObject())
+                {
+                    writer.WritePropertyName(property.Name);
+                    if (IsCredential(property.Name)) writer.WriteStringValue("[REDACTED]");
+                    else WriteValue(writer, property.Value, clean);
+                }
+                writer.WriteEndObject();
+                break;
+            case JsonValueKind.Array:
+                writer.WriteStartArray();
+                foreach (var item in value.EnumerateArray()) WriteValue(writer, item, clean);
+                writer.WriteEndArray();
+                break;
+            case JsonValueKind.String when clean is not null:
+                writer.WriteStringValue(clean(value.GetString() ?? ""));
+                break;
+            default:
+                value.WriteTo(writer);
+                break;
+        }
+    }
+
+    private static bool IsCredential(string name) =>
+        name.EndsWith("token", StringComparison.OrdinalIgnoreCase)
+        || name.EndsWith("password", StringComparison.OrdinalIgnoreCase)
+        || name.EndsWith("secret", StringComparison.OrdinalIgnoreCase)
+        || name.EndsWith("authorization", StringComparison.OrdinalIgnoreCase)
+        || name.EndsWith("cookie", StringComparison.OrdinalIgnoreCase)
+        || name.EndsWith("apikey", StringComparison.OrdinalIgnoreCase)
+        || name.EndsWith("api-key", StringComparison.OrdinalIgnoreCase)
+        || name.EndsWith("api_key", StringComparison.OrdinalIgnoreCase);
+}

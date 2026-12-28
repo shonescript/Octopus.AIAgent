@@ -249,7 +249,7 @@
                                      @onclick="@(_ => ToggleShellExpanded(capturedShell.Id))">
                                     <div style="display: flex; flex-direction: row; align-items: center; gap: 6px; flex: 1; min-width: 0;">
                                         <Icon Document="@ArcIcons.Terminal" Size="12px" />
-                                        @if (capturedShell.IsFreeHandJob)
+                                        @if (capturedShell.IsInProcessJob)
                                         {
                                             <text class="aw-subagent-meta">@(capturedShell.Id[..8])</text>
                                         }

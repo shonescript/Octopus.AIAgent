@@ -8,7 +8,7 @@
 @using Octopus.App.Account
 @using Octopus.App.Activity
 @using Octopus.App.AgentGui
-@using Octopus.App.AgentGui.FreeHand
+@using Octopus.App.AgentGui.InProcess
 @using Octopus.App.AgentLauncher
 @using Octopus.App.Appearance.Overlays
 @using Octopus.App.Bots
@@ -90,7 +90,7 @@
                                     CustomizationService="@settingsRuntime.CustomizationService"
                                     RelayAccess="@settingsRuntime.RelayAccess"
                                     CloudAutoStartService="@settingsRuntime.CloudAutoStartService"
-                                    ProjectRoot="@(settingsRuntime.CurrentProject is { } cp && ProjectLocation.IsOnThisComputer(cp) ? cp.Path : null)"
+                                    ProjectRoot="@(settingsRuntime.SettingsWorkspaceRoot)"
                                     InitialSection="@settingsRuntime.SettingsSection"
                                     InitialHostId="@settingsRuntime.SettingsHostId"
                                     PendingProviderImportUri="@settingsRuntime.PendingProviderImportUri"
@@ -824,6 +824,7 @@
                                         PinnedPresets="@BuildLauncherPinnedPresets()"
                                         PluginViews="@BuildLauncherPluginViews()"
                                         AgentCatalog="@Runtime?.AgentCatalog"
+                                        AiAgentMcpProvider="@(() => Runtime?.AiAgentMcpChoices(_launcherTargetWorkspaceId) ?? [])"
                                         AccountStore="@Runtime?.AccountStore"
                                         ProviderStore="@ResolveProviderStore()"
                                         SettingsStore="@Runtime?.Settings"
@@ -2105,7 +2106,7 @@
                 if (session is not null && !string.IsNullOrWhiteSpace(session.AgentId))
                 {
                     var agentName = ResolveAgentName(session.AgentId);
-                    if (FreeHandDefinition.IsFreeHand(session.AgentId))
+                    if (InProcessAgent.IsBuiltIn(session.AgentId))
                     {
                         return $"{agentName} · {AppLangResources.Get(AppLangResourceKind.FreeHandBuiltIn)}";
                     }
@@ -7141,16 +7142,17 @@
                 continue;
             }
 
-            if (FreeHandDefinition.IsFreeHand(preset.AgentId))
+            if (InProcessAgent.IsBuiltIn(preset.AgentId))
             {
-                if (Runtime?.CanUseFreeHand(_launcherTargetWorkspaceId) == true
+                if (Runtime?.CanUseInProcess(_launcherTargetWorkspaceId, preset.AgentId) == true
                     && Octopus.Core.Agents.AgentBackendRefs.TryParseProvider(preset.BackendRef, out var providerId)
                     && ResolveProviderService()?.Find(providerId) is { } provider
-                    && FreeHandBackendResolver.Supports(provider) && FreeHandBackendResolver.CanSelectModel(provider, preset.ModelId))
+                    && InProcessBackendResolver.Supports(provider) && InProcessBackendResolver.CanSelectModel(provider, preset.ModelId)
+                    && Runtime.InProcessBackend?.PolicyFor(preset.AgentId, Runtime.CurrentProject).AllowsModel(preset.ModelId ?? "") == true)
                 {
-                    var name = ResolveAgentName(FreeHandDefinition.Id);
+                    var name = ResolveAgentName(InProcessAgent.CanonicalId(preset.AgentId));
                     list.Add(new AwLauncherPinnedPresetItem(
-                        preset.Id, FreeHandDefinition.Id, name, preset.CustomLabel ?? name,
+                        preset.Id, InProcessAgent.CanonicalId(preset.AgentId), name, preset.CustomLabel ?? name,
                         preset.ModelId, preset.BackendRef, preset.ModelId));
                 }
 
@@ -7257,7 +7259,7 @@
         var agentSettings = Runtime?.Settings.Current.Agents;
         var profile = agentSettings?.ProfileOf(preset.AgentId);
         var preferredSurface = profile?.Surface ?? agentSettings?.DefaultSurface ?? Octopus.Core.Agents.AgentSurface.Gui;
-        var surface = FreeHandDefinition.IsFreeHand(preset.AgentId) ? Octopus.Core.Agents.AgentSurface.Gui
+        var surface = InProcessAgent.IsBuiltIn(preset.AgentId) ? Octopus.Core.Agents.AgentSurface.Gui
             : def?.SupportsAcp == false
             ? Octopus.Core.Agents.AgentSurface.Terminal
             : preferredSurface;
@@ -7299,7 +7301,7 @@
                 var remoteList = new List<AwLauncherAgentItem>(remoteAgents.Count);
                 foreach (var remoteAgent in remoteAgents)
                 {
-                    if (string.IsNullOrWhiteSpace(remoteAgent.Id) || FreeHandDefinition.IsFreeHand(remoteAgent.Id))
+                    if (string.IsNullOrWhiteSpace(remoteAgent.Id) || InProcessAgent.IsBuiltIn(remoteAgent.Id))
                     {
                         continue;
                     }
@@ -7332,7 +7334,7 @@
             var fallbackList = new List<AwLauncherAgentItem>(Runtime.AgentCatalog.Definitions.Count);
             foreach (var def in Runtime.AgentCatalog.Definitions)
             {
-                if (FreeHandDefinition.IsFreeHand(def.Id))
+                if (InProcessAgent.IsBuiltIn(def.Id))
                 {
                     continue;
                 }
@@ -7379,13 +7381,13 @@
         var list = new List<AwLauncherAgentItem>();
         foreach (var def in Runtime.AgentCatalog.Definitions)
         {
-            if (FreeHandDefinition.IsFreeHand(def.Id))
+            if (InProcessAgent.IsBuiltIn(def.Id))
             {
-                if (Runtime.CanUseFreeHand(_launcherTargetWorkspaceId))
+                if (Runtime.CanUseInProcess(_launcherTargetWorkspaceId, def.Id))
                 {
                     list.Add(new AwLauncherAgentItem(
                         def.Id, def.Name, def.SupportsAcp,
-                        IsDefault: FreeHandDefinition.IsFreeHand(defaultAgentId)));
+                        IsDefault: string.Equals(defaultAgentId, def.Id, StringComparison.OrdinalIgnoreCase)));
                 }
 
                 continue;
@@ -7619,7 +7621,7 @@
                 var match = configuredMcp.FirstOrDefault(m =>
                     string.Equals(m.Id, id, StringComparison.OrdinalIgnoreCase)
                     || string.Equals(Octopus.Core.Bots.BotCatalog.NormalizeMcpServerName(m.Name), id, StringComparison.OrdinalIgnoreCase));
-                var normalized = match is not null
+                var normalized = !InProcessAgent.IsAiAgent(spec.AgentId) && match is not null
                     ? Octopus.Core.Bots.BotCatalog.NormalizeMcpServerName(match.Name)
                     : Octopus.Core.Bots.BotCatalog.NormalizeMcpServerName(id);
                 if (!string.IsNullOrWhiteSpace(normalized))
@@ -7654,7 +7656,7 @@
 
         var pane = Runtime.OpenAgentTab(spec.AgentId, workspaceId: workspaceId, targetGroup: targetGroup, launch: launchOptions);
 
-        if (!FreeHandDefinition.IsFreeHand(spec.AgentId) && pane?.Content is Octopus.App.AgentGui.AwAgentGuiTabView agentView)
+        if (!InProcessAgent.IsBuiltIn(spec.AgentId) && pane?.Content is Octopus.App.AgentGui.AwAgentGuiTabView agentView)
         {
             var composer = agentView.State.Composer;
             if (!string.IsNullOrWhiteSpace(spec.BackendRef))

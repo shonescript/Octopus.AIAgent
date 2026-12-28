@@ -3959,11 +3959,54 @@
     <unit id="AgentManualUninstallTitle"><segment><source>Uninstall {0}</source><target state="translated">卸载 {0}</target></segment></unit>
     <unit id="AgentManualUninstallScriptBody"><segment><source>{0} was installed via an official script or standalone binary, so Octopus cannot run an automatic package manager uninstall. Open its folder to remove it manually.&#10;&#10;Path:&#10;{1}</source><target state="translated">{0} 是通过官方脚本或独立二进制安装的，无法由包管理器自动卸载。你可以在文件管理器中打开安装位置手动删除。&#10;&#10;安装路径：&#10;{1}</target></segment></unit>
     <unit id="AgentManualUninstallUnknownBody"><segment><source>Octopus could not determine which package manager owns this copy of {0}. Open its folder in your file manager to remove it manually.&#10;&#10;Path:&#10;{1}</source><target state="translated">未能识别管理这份 {0} 的包管理器，无法自动卸载。你可以在文件管理器中打开所在位置手动移除。&#10;&#10;安装路径：&#10;{1}</target></segment></unit>
+    <unit id="AiAgentMemoryPreview"><segment><source>Memory used by AIAgent</source><target state="translated">AIAgent 实际使用的记忆</target></segment></unit>
+    <unit id="AiAgentMemoryFallback"><segment><source>No usable AGENTS.md found. Using CLAUDE.md.</source><target state="translated">未找到可用的 AGENTS.md，改用 CLAUDE.md。</target></segment></unit>
+    <unit id="AiAgentSkillUnavailable"><segment><source>The skill or resource is unavailable, changed, or too large. Select it again.</source><target state="translated">技能或资源不可用、已变更或过大，请重新选择。</target></segment></unit>
+    <unit id="AiAgentSkillShadowed"><segment><source>Same name</source><target state="translated">同名技能</target></segment></unit>
+    <unit id="AiAgentSkillBuiltin"><segment><source>Built-in</source><target state="translated">内置</target></segment></unit>
+    <unit id="AiAgentSkillPlugin"><segment><source>Plugin</source><target state="translated">插件</target></segment></unit>
+    <unit id="AiAgentRisk"><segment><source>AIAgent shares context, skills and memory with the selected provider. Bash can modify files. Discovering MCP tools can start processes or connect to services.</source><target state="translated">AIAgent 会将上下文、技能和记忆发送给所选供应商。Bash 可修改文件，发现 MCP 工具可能启动进程或连接外部服务。</target></segment></unit>
+    <unit id="AiAgentFullRisk"><segment><source>Full Access · Tools may modify files or send data to services without asking.</source><target state="translated">完全访问 · 工具可自动改动文件或向外部服务发送数据。</target></segment></unit>
+    <unit id="AiAgentAskRisk"><segment><source>Review each Bash command, skill read and MCP action before allowing it.</source><target state="translated">请逐条核对 Bash 命令、技能读取和 MCP 操作。</target></segment></unit>
+    <unit id="AiAgentIdConflict"><segment><source>The ID “aiagent” is reserved. Octopus ignored another agent definition with this ID.</source><target state="translated">“aiagent” 是保留 ID，已忽略同名的其他智能体定义。</target></segment></unit>
+    <unit id="AiAgentToolDenied"><segment><source>Tool call denied.</source><target state="translated">工具调用已拒绝。</target></segment></unit>
+    <unit id="AiAgentToolFailed"><segment><source>Tool unavailable or changed. Check the service or skill and try again.</source><target state="translated">工具不可用或已变更，请检查服务或技能后重试。</target></segment></unit>
+    <unit id="AiAgentToolTimeout"><segment><source>Approval timed out. The tool was not called.</source><target state="translated">审批超时，未调用工具。</target></segment></unit>
+    <unit id="AiAgentContextLimit"><segment><source>The selected instructions or skills exceed the model context budget. Shorten them and retry.</source><target state="translated">指令或所选技能超出模型上下文预算，请精简后重试。</target></segment></unit>
+    <unit id="AiAgentSources"><segment><source>Context sources</source><target state="translated">上下文来源</target></segment></unit>
+    <unit id="AiAgentNoMemory"><segment><source>No shared memory files in use.</source><target state="translated">未使用共享记忆文件。</target></segment></unit>
+    <unit id="AiAgentMcpReady"><segment><source>{0} · {1} tools</source><target state="translated">{0} · {1} 个工具</target></segment></unit>
+    <unit id="AiAgentMcpSelected"><segment><source>Selected · connects on send</source><target state="translated">已选 · 发送时连接</target></segment></unit>
+    <unit id="AiAgentMcpConnecting"><segment><source>Connecting</source><target state="translated">连接中</target></segment></unit>
+    <unit id="AiAgentMcpFailed"><segment><source>Connection failed</source><target state="translated">连接失败</target></segment></unit>
+    <unit id="AiAgentMcpOff"><segment><source>Off in this session</source><target state="translated">本会话已关闭</target></segment></unit>
+    <unit id="AiAgentMcpUnknown"><segment><source>The service did not confirm the outcome. Check before retrying.</source><target state="translated">服务未确认执行结果，请核对后再决定是否重试。</target></segment></unit>
+    <unit id="AiAgentContextOmitted"><segment><source>Some optional context or tool descriptions were invalid or exceeded the model budget.</source><target state="translated">部分可选上下文或工具声明无效或超出模型预算，未发送。</target></segment></unit>
+    <unit id="AiAgentSkills"><segment><source>Skills</source><target state="translated">技能</target></segment></unit>
+    <unit id="AiAgentDefaultRole"><segment><source>Default agent</source><target state="translated">默认智能体</target></segment></unit>
+    <unit id="AiAgentMemoryTruncated"><segment><source>Only the first 32,768 characters of {0} were read.</source><target state="translated">{0} 仅读取前 32,768 个字符。</target></segment></unit>
+    <unit id="AiAgentMemoryTooLarge"><segment><source>Skipped {0} because it exceeds 256 KiB.</source><target state="translated">已跳过 {0}，文件超过 256 KiB。</target></segment></unit>
+    <unit id="AiAgentMemoryUnsafe"><segment><source>Skipped {0} because its path leaves the allowed directory or contains a link.</source><target state="translated">已跳过 {0}，路径越界或含链接。</target></segment></unit>
+    <unit id="AiAgentMemoryUnreadable"><segment><source>Skipped {0} because it could not be read as UTF-8 text.</source><target state="translated">已跳过 {0}，无法读取有效的 UTF-8 文本。</target></segment></unit>
+    <unit id="AiAgentMemoryDuplicate"><segment><source>Skipped {0} because its content is already present.</source><target state="translated">已跳过 {0}，内容已由其他来源提供。</target></segment></unit>
+    <unit id="AiAgentMemoryPointer"><segment><source>{0} contains only a managed reference and adds no rules.</source><target state="translated">{0} 仅包含托管引用，无额外规则。</target></segment></unit>
+    <unit id="AiAgentTeamPlanOnly"><segment><source>Your team requires plan-only mode. Choose an agent that supports it.</source><target state="translated">团队要求仅规划模式，请切换到支持此模式的智能体。</target></segment></unit>
+    <unit id="AiAgentTeamModelRestricted"><segment><source>Team policy does not allow this model for AIAgent. Choose an allowed model.</source><target state="translated">团队策略不允许 AIAgent 使用此模型，请选择团队允许的模型。</target></segment></unit>
+    <unit id="AiAgentNoBash"><segment><source>Bash unavailable. Chat, skills and MCP are still available.</source><target state="translated">未找到 Bash。对话、技能与 MCP 仍可用。</target></segment></unit>
+    <unit id="AiAgentMcpSaveFailed"><segment><source>The change applies now but could not be saved. Check your selection when reopening.</source><target state="translated">本次更改已生效，但保存失败。重开时请核对服务选择。</target></segment></unit>
+    <unit id="AiAgentMcpSourceUser"><segment><source>User</source><target state="translated">用户配置</target></segment></unit>
+    <unit id="AiAgentMcpSourceTeam"><segment><source>Team file</source><target state="translated">团队文件</target></segment></unit>
+    <unit id="AiAgentMcpSourceCloud"><segment><source>Team cloud</source><target state="translated">团队云</target></segment></unit>
+    <unit id="AiAgentMcpSourceLegacy"><segment><source>Legacy ACP</source><target state="translated">旧版 ACP</target></segment></unit>
+    <unit id="AiAgentMcpSourceProject"><segment><source>Project</source><target state="translated">项目配置</target></segment></unit>
+    <unit id="AiAgentMcpProtocolError"><segment><source>The service returned an invalid response. Check the operation before retrying.</source><target state="translated">服务响应无效，请核对操作结果后再决定是否重试。</target></segment></unit>
+    <unit id="AiAgentMcpToolError"><segment><source>The service reported a tool error.</source><target state="translated">服务报告工具调用失败。</target></segment></unit>
+    <unit id="AiAgentInvalidArguments"><segment><source>Invalid tool arguments.</source><target state="translated">工具参数无效。</target></segment></unit>
     <unit id="FreeHandBuiltIn"><segment><source>Built-in · In-process</source><target state="translated">内置 · 进程内</target></segment></unit>
     <unit id="FreeHandBashRisk"><segment><source>FreeHand sends messages, paths and project instructions to the selected provider. Bash can modify files with your user permissions.</source><target state="translated">FreeHand 会将消息、路径和项目指引发送给所选供应商。Bash 可使用当前用户权限直接修改文件。</target></segment></unit>
     <unit id="FreeHandFullRisk"><segment><source>Full Access · Bash can modify files as you without asking.</source><target state="translated">完全访问 · Bash 可使用当前用户权限直接修改文件，无需逐次确认。</target></segment></unit>
     <unit id="FreeHandAskRisk"><segment><source>Bash runs with your user permissions. Review each command before allowing it.</source><target state="translated">Bash 以当前用户权限运行，请逐条核对命令后再允许。</target></segment></unit>
-    <unit id="FreeHandNoBash"><segment><source>Bash was not found. Text chat is available. FreeHand will check again on the next turn.</source><target state="translated">未找到 Bash，仍可进行文本对话。下一回合会重新检测。</target></segment></unit>
+    <unit id="FreeHandNoBash"><segment><source>Bash was not found. Text chat is available. Octopus will check again on the next turn.</source><target state="translated">未找到 Bash，仍可进行文本对话。下一回合会重新检测。</target></segment></unit>
     <unit id="FreeHandBashDetail"><segment><source>Foreground · {0} · Timeout {1} s</source><target state="translated">前台执行 · {0} · 超时 {1} 秒</target></segment></unit>
     <unit id="FreeHandAllowOnce"><segment><source>Allow once</source><target state="translated">允许本次</target></segment></unit>
     <unit id="FreeHandRejectOnce"><segment><source>Reject once</source><target state="translated">拒绝本次</target></segment></unit>
@@ -3977,8 +4020,8 @@
     <unit id="FreeHandInterrupted"><segment><source>Interrupted. The result is unknown.</source><target state="translated">已中断，结果未知。</target></segment></unit>
     <unit id="FreeHandCancelled"><segment><source>Turn cancelled.</source><target state="translated">回合已取消。</target></segment></unit>
     <unit id="FreeHandTruncated"><segment><source>Output truncated.</source><target state="translated">输出已截断。</target></segment></unit>
-    <unit id="FreeHandOccupied"><segment><source>This FreeHand session is open in another tab or window.</source><target state="translated">此 FreeHand 会话已在其他标签或窗口中打开。</target></segment></unit>
-    <unit id="FreeHandInvalidEdit"><segment><source>Context edit rejected. FreeHand kept the last valid context.</source><target state="translated">上下文修改无效，已保留上一份有效内容。</target></segment></unit>
+    <unit id="FreeHandOccupied"><segment><source>This session is open in another tab or window.</source><target state="translated">此会话已在其他标签或窗口中打开此智能体。</target></segment></unit>
+    <unit id="FreeHandInvalidEdit"><segment><source>Context edit rejected. Octopus kept the last valid context.</source><target state="translated">上下文修改无效，已保留上一份有效内容。</target></segment></unit>
     <unit id="FreeHandIncompleteTail"><segment><source>An incomplete final log entry was skipped.</source><target state="translated">已跳过日志末尾一条不完整的记录。</target></segment></unit>
     <unit id="FreeHandReadOnly"><segment><source>Damaged context. History is read-only. Restore a valid backup or start a new chat.</source><target state="translated">上下文已损坏，历史仅供查看。可恢复有效备份或新建对话。</target></segment></unit>
     <unit id="FreeHandRestoreBackup"><segment><source>Restore backup</source><target state="translated">恢复备份</target></segment></unit>
@@ -3988,17 +4031,17 @@
     <unit id="FreeHandProviderUnavailable"><segment><source>Select an enabled OpenAI Responses or Chat Completions provider in provider settings.</source><target state="translated">请在模型供应商设置中启用并选择支持 OpenAI Responses 或 Chat Completions 的供应商。</target></segment></unit>
     <unit id="FreeHandInvalidEndpoint"><segment><source>Use an HTTPS or local HTTP URL for the selected API, without credentials, query or fragment.</source><target state="translated">请使用与所选协议匹配的 HTTPS 或本机回环 HTTP 地址，不要在地址中包含凭据、查询参数或片段。</target></segment></unit>
     <unit id="FreeHandMissingKey"><segment><source>Check the API key in provider settings and try again.</source><target state="translated">请检查模型供应商设置中的 API 密钥后重试。</target></segment></unit>
-    <unit id="FreeHandContextFailed"><segment><source>Could not read or save the FreeHand conversation context. Check the data directory and project instructions.</source><target state="translated">无法读写 FreeHand 对话上下文，请检查数据目录和项目指引文件。</target></segment></unit>
+    <unit id="FreeHandContextFailed"><segment><source>Could not read or save the conversation context. Check the data directory and project instructions.</source><target state="translated">无法读写对话上下文，请检查数据目录和项目指引文件。</target></segment></unit>
     <unit id="FreeHandRequestFailed"><segment><source>The model request failed or the stream was incomplete. Check the provider address, model and API key.</source><target state="translated">模型请求失败或回复不完整，请检查供应商地址、模型和 API 密钥。</target></segment></unit>
     <unit id="FreeHandBashDenied"><segment><source>The command was denied and did not run.</source><target state="translated">命令已被拒绝，未执行。</target></segment></unit>
     <unit id="FreeHandIdConflict"><segment><source>The ID “freehand” is reserved. Octopus ignored another agent definition with this ID.</source><target state="translated">“freehand” 是保留 ID，已忽略同名的其他智能体定义。</target></segment></unit>
     <unit id="FreeHandAskEveryTime"><segment><source>Ask every time</source><target state="translated">每次询问</target></segment></unit>
-    <unit id="FreeHandUnsupported"><segment><source>This action is unavailable in the FreeHand preview.</source><target state="translated">FreeHand 预览版不支持此操作。</target></segment></unit>
-    <unit id="FreeHandUnsupportedAttachment"><segment><source>FreeHand only supports text and local file paths.</source><target state="translated">FreeHand 仅支持文本和本机文件路径。</target></segment></unit>
-    <unit id="FreeHandResumeUnsupported"><segment><source>Select a saved FreeHand conversation from the history in a local project tab.</source><target state="translated">请在本机项目标签的历史列表中选择已保存的 FreeHand 会话。</target></segment></unit>
-    <unit id="FreeHandDisabled"><segment><source>FreeHand is disabled. Enable it and restart Octopus to start a new conversation.</source><target state="translated">FreeHand 已关闭。请启用后重启 Octopus，再新建对话。</target></segment></unit>
-    <unit id="FreeHandLocalOnly"><segment><source>Open FreeHand in a local project or worktree without a sandbox, using the desktop chat view.</source><target state="translated">请在未启用沙盒的本机项目或工作树中，通过桌面对话界面打开 FreeHand。</target></segment></unit>
-    <unit id="FreeHandTeamPolicy"><segment><source>FreeHand is unavailable because this project requires a team provider.</source><target state="translated">此项目要求使用团队提供商，无法使用 FreeHand。</target></segment></unit>
-    <unit id="FreeHandInvalidBinding"><segment><source>This FreeHand tab no longer matches an available workspace. Open a new tab in the current workspace.</source><target state="translated">此 FreeHand 标签与可用工作区不匹配。请在当前工作区新建标签。</target></segment></unit>
+    <unit id="FreeHandUnsupported"><segment><source>This action is unavailable in this chat.</source><target state="translated">此对话不支持该操作。</target></segment></unit>
+    <unit id="FreeHandUnsupportedAttachment"><segment><source>This chat supports only text and local file paths.</source><target state="translated">此对话仅支持文本和本机文件路径。</target></segment></unit>
+    <unit id="FreeHandResumeUnsupported"><segment><source>Select a saved conversation from the history in a local project tab.</source><target state="translated">请在本机项目标签的历史列表中选择已保存的会话。</target></segment></unit>
+    <unit id="FreeHandDisabled"><segment><source>The agent is disabled. Enable it and restart Octopus to start a new conversation.</source><target state="translated">智能体已关闭。请启用后重启 Octopus，再新建对话。</target></segment></unit>
+    <unit id="FreeHandLocalOnly"><segment><source>Open this agent in a local project or worktree without a sandbox, using the desktop chat view.</source><target state="translated">请在未启用沙盒的本机项目或工作树中，通过桌面对话界面打开此智能体。</target></segment></unit>
+    <unit id="FreeHandTeamPolicy"><segment><source>The agent is unavailable because this project requires a team provider.</source><target state="translated">此项目要求使用团队提供商，无法使用此智能体。</target></segment></unit>
+    <unit id="FreeHandInvalidBinding"><segment><source>This tab no longer matches an available workspace. Open a new tab in the current workspace.</source><target state="translated">此标签与可用工作区不匹配。请在当前工作区新建标签。</target></segment></unit>
   </file>
 </xliff>

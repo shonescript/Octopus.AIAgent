@@ -1,6 +1,6 @@
 @namespace Octopus.App.AgentLauncher
 @using Octopus.Agents
-@using Octopus.App.AgentGui.FreeHand
+@using Octopus.App.AgentGui.InProcess
 @using Octopus.App.Common
 @using Octopus.App.Plugins
 @using Octopus.App.Services
@@ -89,6 +89,12 @@
             <text class="octopus-launcher-section-heading">@AppLangResources.Get(AppLangResourceKind.SettingsNavAgents)</text>
         }
 
+        @if (!ShowRemoteNote && !IsRemoteHostProject && AgentCatalog is DesktopAgentCatalog { HasAiAgentConflict: true })
+        {
+            <div data-slot="launcher-aiagent-conflict" style="padding: 6px 8px;">
+                <text class="octo-settings-row-desc">@AppLangResources.Get(AppLangResourceKind.AiAgentIdConflict)</text>
+            </div>
+        }
         @if (!ShowRemoteNote && !IsRemoteHostProject && AgentCatalog is DesktopAgentCatalog { HasFreeHandConflict: true })
         {
             <div data-slot="launcher-freehand-conflict" style="padding: 6px 8px;">
@@ -139,7 +145,7 @@
             {
                 var captured = item;
                 var isExpanded = string.Equals(ExpandedAgentId, captured.Id, StringComparison.Ordinal);
-                var isFreeHand = FreeHandDefinition.IsFreeHand(captured.Id);
+                var isInProcess = InProcessAgent.IsBuiltIn(captured.Id);
                 <div @key="@captured.Id"
                      class="@(isExpanded ? "octopus-launcher-row active" : "octopus-launcher-row")"
                      style="gap: 5px; padding: 0 4px 0 8px;"
@@ -150,7 +156,7 @@
                     <AgentIcon AgentId="@captured.Id" AgentName="@captured.Name" Size="15" />
                     <text class="octopus-launcher-row-label" style="margin-left: 2px;">@captured.Name</text>
 
-                    @if (isFreeHand)
+                    @if (isInProcess)
                     {
                         <span class="octopus-launcher-badge accent" style="padding: 1px 4px; font-size: 9.5px;">
                             @AppLangResources.Get(AppLangResourceKind.FreeHandBuiltIn)
@@ -161,7 +167,7 @@
                         <span class="octopus-launcher-badge accent" style="padding: 1px 4px; font-size: 9.5px; max-width: 72px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;">@captured.SourceBadge</span>
                     }
 
-                    @if (captured.SupportsAcp && !isFreeHand)
+                    @if (captured.SupportsAcp && !isInProcess)
                     {
                         <span class="octopus-launcher-badge" style="padding: 1px 4px; font-size: 9.5px;">ACP</span>
                     }
@@ -261,6 +267,7 @@
                                 ProviderStore="@ProviderStore"
                                 SettingsStore="@SettingsStore"
                                 ProjectService="@ProjectService"
+                                AiAgentMcpProvider="@AiAgentMcpProvider"
                                 AvailableMcpServers="@AvailableMcpServers"
                                 OnOpenProviderSettings="@OnOpenProviderSettings"
                                 OnOpenMcpSettings="@OnOpenMcpSettings"
@@ -286,6 +293,8 @@
     public ISettingsStore? SettingsStore { get; set; }
 
     public IProjectService? ProjectService { get; set; }
+
+    public Func<IReadOnlyList<Octopus.Runtime.AiAgent.AiAgentMcpServer>>? AiAgentMcpProvider { get; set; }
 
     public IReadOnlyList<McpServerRecord>? AvailableMcpServers { get; set; }
 
@@ -427,7 +436,7 @@
 
     private AgentSurface ResolveDefaultSurface(string agentId)
     {
-        if (FreeHandDefinition.IsFreeHand(agentId))
+        if (InProcessAgent.IsBuiltIn(agentId))
         {
             return AgentSurface.Gui;
         }

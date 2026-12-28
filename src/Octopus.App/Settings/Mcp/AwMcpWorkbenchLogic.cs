@@ -1,6 +1,7 @@
 using System.Text;
 using Octopus.Agents;
 using Octopus.Agents.Mcp;
+using Octopus.App.AgentGui.InProcess;
 using Octopus.Core.Bots;
 using Octopus.Core.Mcp;
 
@@ -501,10 +502,11 @@ public static class AwMcpWorkbenchLogic
         return
         [
             .. catalog.Definitions
+                .Where(def => !InProcessAgent.IsBuiltIn(def.Id) || (catalog is DesktopAgentCatalog && InProcessAgent.IsAiAgent(def.Id)))
                 .Select(def => new McpAgentTargetOption(
                     Id: def.Id,
                     Name: def.Name,
-                    IsInstalled: installedIds.Contains(def.Id),
+                    IsInstalled: InProcessAgent.IsAiAgent(def.Id) || installedIds.Contains(def.Id),
                     SupportsAcp: def.Acp is not null,
                     SupportsCli: McpConfigInjector.SupportsCliInjection(def.Id)))
                 .OrderByDescending(static a => a.IsInstalled)

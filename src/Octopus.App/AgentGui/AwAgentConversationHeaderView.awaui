@@ -602,7 +602,7 @@
                           @onclick="@(ev => HandleSelectHistoryScope("workspace"))">
                         <text>@HistoryScopeWorkspaceLabel</text>
                     </span>
-                    @if (!State.Composer.IsFreeHand)
+                    @if (!State.Composer.IsInProcess)
                     {
                         <span class="@(IsScopeActive("project") ? "aw-history-seg-btn active" : "aw-history-seg-btn")"
                               data-slot="agent-history-scope-project"
@@ -763,13 +763,15 @@
                     @foreach (var mcp in State.SessionMcpServers)
                     {
                         var capturedMcp = mcp;
-                        var stateLabel = capturedMcp.IsDisabled
-                            ? (IsZh ? "已禁用" : "Disabled")
-                            : capturedMcp.IsLoaded
-                                ? AppLangResources.Get(AppLangResourceKind.SessionMcpStateLoaded)
-                                : (capturedMcp.IsFailed
-                                    ? AppLangResources.Get(AppLangResourceKind.SessionMcpStateFailed)
-                                    : AppLangResources.Get(AppLangResourceKind.SessionMcpStateSkipped));
+                        var stateLabel = AppLangResources.Get(capturedMcp.State switch
+                        {
+                            "selected" => AppLangResourceKind.AiAgentMcpSelected,
+                            "connecting" => AppLangResourceKind.AiAgentMcpConnecting,
+                            _ when capturedMcp.IsDisabled => AppLangResourceKind.SettingsDisabled,
+                            _ when capturedMcp.IsLoaded => AppLangResourceKind.SessionMcpStateLoaded,
+                            _ when capturedMcp.IsFailed => AppLangResourceKind.SessionMcpStateFailed,
+                            _ => AppLangResourceKind.SessionMcpStateSkipped,
+                        });
                         var stateColor = capturedMcp.IsDisabled
                             ? "var(--arc-text-muted)"
                             : capturedMcp.IsLoaded
@@ -801,7 +803,7 @@
                             </div>
                             @if (!string.IsNullOrWhiteSpace(capturedMcp.Reason))
                             {
-                                <text style="@($"font-size: 10.5px; color: {(capturedMcp.IsDisabled ? "var(--arc-text-muted)" : "var(--arc-warning)")};")">@capturedMcp.Reason</text>
+                                <text style="@($"font-size: 10.5px; color: {(capturedMcp.IsFailed || capturedMcp.State == "skipped" ? "var(--arc-warning)" : "var(--arc-text-muted)")};")">@capturedMcp.Reason</text>
                             }
                         </div>
                     }

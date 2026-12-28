@@ -75,6 +75,7 @@ public sealed class AgentIcon : Component
         ["oz"] = ("#01A4FF", "O"),
         ["forge"] = ("#F97316", "F"),
         ["openclaw"] = ("#E11D48", "C"),
+        ["aiagent"] = ("#6245BC", "AI"),
         ["freehand"] = ("#087F8C", "F"),
     };
 

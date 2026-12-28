@@ -2,6 +2,7 @@
   <Folder Name="/src/">
     <Project Path="src/Octopus.Acp/Octopus.Acp.csproj" />
     <Project Path="src/Octopus.Agents/Octopus.Agents.csproj" />
+    <Project Path="src/Octopus.AiAgent/Octopus.AiAgent.csproj" />
     <Project Path="src/Octopus.App/Octopus.App.csproj" />
     <Project Path="src/Octopus.Cli/Octopus.Cli.csproj" />
     <Project Path="src/Octopus.Core/Octopus.Core.csproj" />
@@ -9,6 +10,7 @@
     <Project Path="src/Octopus.FreeHand/Octopus.FreeHand.csproj" />
     <Project Path="src/Octopus.Git/Octopus.Git.csproj" />
     <Project Path="src/Octopus.Host/Octopus.Host.csproj" />
+    <Project Path="src/Octopus.InProcessAgents/Octopus.InProcessAgents.csproj" />
     <Project Path="src/Octopus.Localization.Generator/Octopus.Localization.Generator.csproj" />
     <Project Path="src/Octopus.Mobile/Octopus.Mobile.csproj" />
     <Project Path="src/Octopus.Mobile.Desktop/Octopus.Mobile.Desktop.csproj" />
@@ -35,6 +37,7 @@
   <Folder Name="/tests/">
     <Project Path="tests/Octopus.Acp.Tests/Octopus.Acp.Tests.csproj" />
     <Project Path="tests/Octopus.Agents.Tests/Octopus.Agents.Tests.csproj" />
+    <Project Path="tests/Octopus.AiAgent.Tests/Octopus.AiAgent.Tests.csproj" />
     <Project Path="tests/Octopus.App.Tests/Octopus.App.Tests.csproj" />
     <Project Path="tests/Octopus.Cli.Tests/Octopus.Cli.Tests.csproj" />
     <Project Path="tests/Octopus.Core.Tests/Octopus.Core.Tests.csproj" />
