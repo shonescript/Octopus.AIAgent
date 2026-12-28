@@ -1,0 +1,3 @@
+[submodule "third_party/officecli"]
+	path = third_party/officecli
+	url = https://github.com/shonescript/officecli.git
