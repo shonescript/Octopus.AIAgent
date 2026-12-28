@@ -47,7 +47,8 @@ internal sealed class FreeHandApprovalBridge
     }
 
     internal async Task<BashResult> RunAsync(FreeHandSessionLease lease, BashRequest request, FreeHandEvent pending,
-        string executable, IFreeHandShell shell, Action validate, Action<FreeHandEvent> report, CancellationToken cancellationToken)
+        string executable, IFreeHandShell shell, BackgroundJobRegistry jobs, Action validate, Action<FreeHandEvent> report,
+        Action<FreeHandEvent> reportJob, CancellationToken cancellationToken)
     {
         var meta = lease.Metadata;
         var directory = meta.Scope.WorkingDirectory;
@@ -71,7 +72,8 @@ internal sealed class FreeHandApprovalBridge
                 RequestId = requestId,
                 SessionId = meta.SessionId,
                 ToolCall = tool,
-                ActionDetail = string.Format(CultureInfo.CurrentCulture, AppLangResources.Get(AppLangResourceKind.FreeHandBashDetail),
+                ActionDetail = string.Format(CultureInfo.CurrentCulture,
+                    AppLangResources.Get(request.Background ? AppLangResourceKind.FreeHandBackgroundDetail : AppLangResourceKind.FreeHandBashDetail),
                     directory, request.TimeoutSeconds),
                 RequireManualApproval = !full,
                 Options =
@@ -110,6 +112,7 @@ internal sealed class FreeHandApprovalBridge
 
             using var execution = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
             Task<BashResult>? running = null;
+            var spawned = false;
             try
             {
                 validate();
@@ -119,7 +122,21 @@ internal sealed class FreeHandApprovalBridge
                     // A pending manual card always needs an explicit choice. An automatic grant expires on any mode change.
                     if (source != FreeHandDecisionSource.Full || revision == _revision)
                     {
-                        running = shell.RunAsync(executable, directory, request, execution.Token);
+                        if (request.Background)
+                        {
+                            running = jobs.StartAsync(shell, executable, directory, request, started =>
+                            {
+                                spawned = true;
+                                var launch = audit with { JobId = started.JobId, Status = "Running", EventId = Guid.NewGuid(), Kind = "started" };
+                                lease.Approval(launch);
+                                report(launch with { Kind = "tool", Status = "BackgroundStarted", EventId = Guid.NewGuid() });
+                                reportJob(launch);
+                            }, Completion(audit, reportJob), cancellationToken);
+                        }
+                        else
+                        {
+                            running = shell.RunAsync(executable, directory, request, execution.Token);
+                        }
                     }
                 }
                 if (running is null)
@@ -128,6 +145,7 @@ internal sealed class FreeHandApprovalBridge
                     requireManual = true;
                     continue;
                 }
+                if (request.Background) return await running.ConfigureAwait(false);
                 try
                 {
                     Record("started", "Running");
@@ -149,7 +167,7 @@ internal sealed class FreeHandApprovalBridge
                 Record("finished", "Cancelled");
                 throw;
             }
-            catch (Exception error) when (running is null &&
+            catch (Exception error) when (!spawned && running is null &&
                 error is Win32Exception or IOException or InvalidOperationException or UnauthorizedAccessException or ArgumentException)
             {
                 Record("finished", "Failed");
@@ -157,4 +175,16 @@ internal sealed class FreeHandApprovalBridge
             }
         }
     }
+
+    // Retain only the sanitized audit record and a session callback while the job outlives its turn.
+    private static Action<BashResult> Completion(FreeHandEvent audit, Action<FreeHandEvent> reportJob) =>
+        result => reportJob(audit with
+        {
+            Kind = "job",
+            EventId = Guid.NewGuid(),
+            JobId = result.JobId,
+            Status = result.Status.ToString(),
+            ExitCode = result.ExitCode,
+            Truncated = result.Truncated,
+        });
 }

@@ -53,10 +53,15 @@ internal sealed class FreeHandSession(
         ? new FreeHandScope(Path.GetFileName(projectDirectory), null, directory, initialBackend.BackendRef)
         : FreeHandHistory.Scope(binding, directory));
     private FreeHandSessionLease? _lease;
+    private readonly Action<FreeHandEvent, string?>? _jobChanged = binding?.JobChanged;
+    private BackgroundJobRegistry? _jobs;
     private FreeHandReplay? _replay;
     private Task? _closing;
 
     internal bool ContextDamaged => _lease?.ContextDamaged == true;
+    internal bool HasActiveJobs => _jobs?.HasActiveJobs == true;
+
+    internal Task<bool> StopJobAsync(string jobId) => _jobs?.StopAsync(jobId) ?? Task.FromResult(false);
 
     internal FreeHandReplay? TakeReplay() => Interlocked.Exchange(ref _replay, null);
 
@@ -71,7 +76,7 @@ internal sealed class FreeHandSession(
 
     public string? SessionId { get; private set; }
     public bool IsConnected { get { lock (_gate) return !_closed && SessionId is not null; } }
-    public bool IsAwaitingIdle { get { lock (_gate) return _active is not null; } }
+    public bool IsAwaitingIdle { get { lock (_gate) return !_idle.IsCompleted; } }
     public Task ProcessExited => _exited.Task;
     public AcpInitializeResult Initialized { get; } = new()
     {
@@ -127,9 +132,10 @@ internal sealed class FreeHandSession(
         {
             var lease = await _store.OpenAsync(resumeSessionId, _backend.ModelId, _backend.EndpointId, false, cancellationToken)
                 .ConfigureAwait(false);
+            _lease = lease;
+            _jobs = new(lease.DirectoryPath, FreeHandHistory.Clean);
             lock (_gate)
             {
-                _lease = lease;
                 ObjectDisposedException.ThrowIf(_closed, this);
                 SessionId = lease.Metadata.SessionId;
             }
@@ -138,6 +144,10 @@ internal sealed class FreeHandSession(
             {
                 cancellationToken.ThrowIfCancellationRequested();
                 (_replay ??= new()).Include(item);
+                if (item is { Kind: "job", Status: "Completed" or "Failed" or "Stopped" or "TimedOut" or "Interrupted" })
+                {
+                    ShowJob(item);
+                }
                 if (FreeHandHistory.Replay(item, SessionId, directory) is { } evt) EventReceived?.Invoke(evt);
             }
             lease.ReleaseReplayBuffer();
@@ -157,12 +167,45 @@ internal sealed class FreeHandSession(
     private void Notice(AppLangResourceKind message) =>
         EventReceived?.Invoke(new AcpSessionNoticeEvent(new() { Title = AppLangResources.Get(message) }) { SessionId = SessionId });
 
+    private void ReportJob(FreeHandEvent item)
+    {
+        if (item.Kind == "job")
+        {
+            try
+            {
+                _lease?.FinishJob(item);
+            }
+            catch (Exception error) when (FreeHandHistory.IsStorageError(error))
+            {
+                Notice(AppLangResourceKind.FreeHandJobHistoryFailed);
+            }
+        }
+        ShowJob(item);
+    }
+
+    private void ShowJob(FreeHandEvent item)
+    {
+        if (_jobChanged is null || _lease is null || item.JobId is not { } id || !Guid.TryParseExact(id, "N", out _)) return;
+        string? path = null;
+        try
+        {
+            // A replay record can name a job, but cannot supply a file path or process to attach to.
+            var log = BackgroundJobRegistry.LogPath(_lease.DirectoryPath, id);
+            if (File.Exists(log)) path = log;
+        }
+        catch (Exception error) when (FreeHandHistory.IsStorageError(error))
+        {
+            // Job results remain visible when the log has expired or cannot be opened safely.
+        }
+        _jobChanged(item, path);
+    }
+
     public async Task<AcpSessionListResult> ListSessionsAsync(
         string? workingDirectory = null, string? cursor = null, CancellationToken cancellationToken = default)
     {
         if (workingDirectory is not null && Path.GetRelativePath(directory, workingDirectory) != ".") return new();
         await Task.CompletedTask.ConfigureAwait(ConfigureAwaitOptions.ForceYielding);
-        return FreeHandHistory.Page(_store, cursor, cancellationToken);
+        return FreeHandHistory.Page(_store, _backend.EndpointId, cursor, cancellationToken);
     }
 
     internal async Task RestoreBackupAsync(CancellationToken cancellationToken)
@@ -235,13 +278,14 @@ internal sealed class FreeHandSession(
             var accepted = false;
             var turn = new FreeHandTurn(sessionId, submission.TurnId, current.ModelId, submission.WirePrompt, submission.SelectedPaths)
             {
-                Protocol = FreeHandProtocol.Responses,
+                Protocol = current.RequestProtocol,
                 Headers = current.Headers,
                 WorkingDirectory = directory,
                 ContextDirectory = lease.DirectoryPath,
                 RequireExistingContext = true,
                 BashAvailable = executable is not null,
                 OnInvalidContextEdit = () => Notice(AppLangResourceKind.FreeHandInvalidEdit),
+                SanitizeToolText = FreeHandHistory.Clean,
                 OnAccepted = () =>
                 {
                     if (accepted) return;
@@ -260,6 +304,12 @@ internal sealed class FreeHandSession(
                 {
                     usage = await loop.RunAsync(current.Endpoint, key, turn, host, token).ConfigureAwait(false);
                     token.ThrowIfCancellationRequested();
+                }
+                catch (OperationCanceledException)
+                {
+                    // The approval card can resolve as cancelled before the controller signals its token.
+                    await active.CancelAsync().ConfigureAwait(false);
+                    throw;
                 }
                 finally
                 {
@@ -299,6 +349,16 @@ internal sealed class FreeHandSession(
             lock (_gate)
             {
                 _active = null;
+            }
+            try
+            {
+                if (active.IsCancellationRequested && _jobs is { } jobs)
+                {
+                    await jobs.StopTurnAsync(submission.TurnId).ConfigureAwait(false);
+                }
+            }
+            finally
+            {
                 idle.TrySetResult();
             }
         }
@@ -371,10 +431,9 @@ internal sealed class FreeHandSession(
                 BashResult result;
                 try
                 {
-                    if (approval is null || executor is null || executable is null || request.Background)
+                    if (approval is null || executor is null || executable is null || owner._jobs is not { } jobs)
                     {
-                        var reason = request.Background ? AppLangResourceKind.FreeHandBackgroundUnsupported : AppLangResourceKind.FreeHandBashDenied;
-                        result = new(BashStatus.Denied, null, AppLangResources.Get(reason), false);
+                        result = new(BashStatus.Denied, null, AppLangResources.Get(AppLangResourceKind.FreeHandBashDenied), false);
                         requestId = Guid.NewGuid().ToString("N");
                         source = "Unavailable";
                         lease.Approval(pending with
@@ -388,8 +447,8 @@ internal sealed class FreeHandSession(
                     }
                     else
                     {
-                        result = await approval.RunAsync(lease, request, pending, executable, executor,
-                            () => owner.ValidateExecution(turn, token), Report, token).ConfigureAwait(false);
+                        result = await approval.RunAsync(lease, request, pending, executable, executor, jobs,
+                            () => owner.ValidateExecution(turn, token), Report, owner.ReportJob, token).ConfigureAwait(false);
                     }
                 }
                 catch (OperationCanceledException)
@@ -397,6 +456,8 @@ internal sealed class FreeHandSession(
                     Report(pending with { EventId = Guid.NewGuid(), Status = "Cancelled", RequestId = requestId, Source = source });
                     throw;
                 }
+                // The start callback already recorded and displayed this tool before the job could exit.
+                if (result.Status == BashStatus.BackgroundStarted) return result;
                 var output = FreeHandHistory.Clean(result.Output);
                 if (result.Status == BashStatus.TimedOut) output = AppLangResources.Get(AppLangResourceKind.FreeHandBashTimeout) + "\n" + output;
                 Report(pending with
@@ -481,7 +542,7 @@ internal sealed class FreeHandSession(
     {
         lock (_gate)
         {
-            return _active is null ? Task.CompletedTask : Task.WhenAll(_active.CancelAsync(), _idle);
+            return _active is null ? _idle : Task.WhenAll(_active.CancelAsync(), _idle);
         }
     }
 
@@ -496,10 +557,17 @@ internal sealed class FreeHandSession(
 
     private async Task CloseCoreAsync(Task idle, Task? cancellation)
     {
-        if (cancellation is not null) await cancellation.ConfigureAwait(false);
-        await idle.ConfigureAwait(false);
-        if (_lease is not null) await _lease.DisposeAsync().ConfigureAwait(false);
-        _exited.TrySetResult();
+        try
+        {
+            // Stop earlier turns' jobs immediately, even if the current model stream is slow to cancel.
+            var stopping = _jobs?.DisposeAsync().AsTask() ?? Task.CompletedTask;
+            await Task.WhenAll(cancellation ?? Task.CompletedTask, idle, stopping).ConfigureAwait(false);
+        }
+        finally
+        {
+            if (_lease is not null) await _lease.DisposeAsync().ConfigureAwait(false);
+            _exited.TrySetResult();
+        }
     }
 
     public ValueTask DisposeAsync() => new(CloseSessionAsync());

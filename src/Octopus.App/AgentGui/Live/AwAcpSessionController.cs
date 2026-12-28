@@ -498,7 +498,8 @@ public sealed partial class AwAcpSessionController : ICollabSessionBridge, IAsyn
             return false;
         }
 
-        if (IsBusy || Bridge.IsTurnActive || (IsFreeHand && State.Composer.FreeHandReadOnly))
+        if (IsBusy || Bridge.IsTurnActive || (IsFreeHand && State.Composer.FreeHandReadOnly)
+            || _transport is AwAcpAgentTransport { FreeHandSession.HasActiveJobs: true })
         {
             return false;
         }
@@ -1653,11 +1654,14 @@ public sealed partial class AwAcpSessionController : ICollabSessionBridge, IAsyn
                 || (Bridge.HydrationSource == AwTimelineHydrationSource.SavedMultiAgentTimeline && !HasMultiAgentHistory));
         var acceptReplay = !preserveExistingTimeline && (State.Messages.Count == 0 || hasReplaceablePreHydration);
         Bridge.BeginHistoryReplay(generation, acceptReplay, replaceExistingOnNonEmptyReplay: hasReplaceablePreHydration);
+        // Idle resume keeps the current tray, including any completed jobs the user already dismissed.
+        var acceptFreeHandJobs = !preserveExistingTimeline;
 
         Volatile.Write(ref _holdsProcessBoundWork, false);
         void OnTransportEvent(AcpRuntimeEvent evt)
         {
-            TrackProcessBoundWork(evt);
+            // FreeHand reports actual job lifetimes. The external-agent fallback would extend idle time even after exit.
+            if (!isFreeHand) TrackProcessBoundWork(evt);
             Bridge.EnqueueEvent(evt, generation);
         }
 
@@ -1738,6 +1742,12 @@ public sealed partial class AwAcpSessionController : ICollabSessionBridge, IAsyn
                 binding.Approval.SetMode(explicitInitialPermissionId);
                 binding.BashAvailabilityChanged = available => RunOnUi(() => State.Composer.FreeHandBashMissing = !available);
                 binding.ContextDamaged = () => RunOnUi(() => State.Composer.FreeHandReadOnly = true);
+                binding.JobChanged = (job, path) =>
+                {
+                    if (!acceptFreeHandJobs) return;
+                    Bridge.BackgroundShells.UpdateFreeHandJob(job, path,
+                        () => !_disposed && ReferenceEquals(_transport, transport) && Bridge.SessionGeneration == generation);
+                };
                 _syncingComposerFromController = true;
                 try
                 {
@@ -1772,6 +1782,7 @@ public sealed partial class AwAcpSessionController : ICollabSessionBridge, IAsyn
         try
         {
             started = await transport.StartAsync(request, callbacks, cancellationToken).ConfigureAwait(false);
+            acceptFreeHandJobs = true;
         }
         catch (AcpAuthRequiredException ex)
         {
@@ -3087,7 +3098,10 @@ public sealed partial class AwAcpSessionController : ICollabSessionBridge, IAsyn
             }
         }
 
-        Bridge.CancelAllPendingApprovals(AppLangResources.Get(AppLangResourceKind.AgentGuiPermissionCancel));
+        // On desktop exit the dispatcher may be waiting for this controller. FreeHand's token registration
+        // resolves its pending card without synchronously invoking the dispatcher.
+        var closingFreeHand = _disposed && IsFreeHand;
+        if (!closingFreeHand) Bridge.CancelAllPendingApprovals(AppLangResources.Get(AppLangResourceKind.AgentGuiPermissionCancel));
 
         if (turn is not null)
         {
@@ -3099,12 +3113,12 @@ public sealed partial class AwAcpSessionController : ICollabSessionBridge, IAsyn
             {
             }
         }
-        else if (Bridge.IsTurnActive)
+        else if (!closingFreeHand && Bridge.IsTurnActive)
         {
             Bridge.CancelUserTurn(epoch: 0);
         }
 
-        if (_transport is { } transport)
+        if (!closingFreeHand && _transport is { } transport)
         {
             try
             {
@@ -3538,6 +3552,7 @@ public sealed partial class AwAcpSessionController : ICollabSessionBridge, IAsyn
         tabView.OnStop = () => _ = CancelTurnAsync();
         tabView.OnDismissBackgroundActivity = id => DismissBackgroundActivity(id);
         tabView.OnDismissShell = id => DismissBackgroundShell(id);
+        tabView.OnStopShell = IsFreeHand ? id => _ = StopFreeHandJobAsync(id) : null;
         tabView.OnClearBackgroundActivities = ClearBackgroundActivities;
         tabView.OnReconnect = () => _ = RefreshModelsAsync();
         tabView.OnPromptSuggestionsGlobalChanged = SetGlobalPromptSuggestions;

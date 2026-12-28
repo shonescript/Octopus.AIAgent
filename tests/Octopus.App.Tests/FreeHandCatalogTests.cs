@@ -88,7 +88,7 @@ public sealed class FreeHandCatalogTests
         Assert.False(agent.Capabilities.ExtraArgs);
         Assert.Null(agent.CliMcp);
         Assert.Null(agent.Accounts);
-        Assert.Equal([ProviderProtocolNames.OpenAIResponses], agent.ProviderSupport?.Protocols);
+        Assert.Equal([ProviderProtocolNames.OpenAIResponses, ProviderProtocolNames.OpenAIChat], agent.ProviderSupport?.Protocols);
         Assert.NotNull(agent.Capabilities.Prompt);
         Assert.True(agent.Capabilities.Model?.AllowCustom);
         Assert.Null(agent.Capabilities.Model?.Discover);
@@ -132,7 +132,7 @@ public sealed class FreeHandCatalogTests
     }
 
     [Fact]
-    public void Launch_panel_lists_direct_Responses_providers_without_terminal_or_account_defaults()
+    public void Launch_panel_lists_direct_OpenAI_providers_without_terminal_or_account_defaults()
     {
         using var session = AwTestApp.Fresh();
         using var desktop = new DesktopAgentCatalog(new AgentCatalog(session.Paths), enabled: true);
@@ -170,12 +170,16 @@ public sealed class FreeHandCatalogTests
         store.Update(static doc => doc.Providers.AddRange([
             CreateProvider("chat", ProviderProtocol.OpenAIChat),
             CreateProvider("off", enabled: false),
+            CreateProvider("unsupported", ProviderProtocol.Anthropic),
             CreateProvider(CoWorkProviderIds.OpenAIResponses),
+            CreateProvider(CoWorkProviderIds.OpenAIChat, ProviderProtocol.OpenAIChat),
             CreateProvider(TeamProviderIds.OpenAIResponses("team")),
+            CreateProvider(TeamProviderIds.OpenAIChat("team"), ProviderProtocol.OpenAIChat),
             CreateProvider(),
         ]));
         session.PumpFrames(2);
-        Assert.Equal("provider:direct", Assert.Single(panel.CurrentBackendOptions).Value);
+        Assert.Equal(["provider:chat", "provider:direct"],
+            panel.CurrentBackendOptions.Select(static item => item.Value).Order(StringComparer.Ordinal));
         panel.SelectBackend("tunnel:direct");
         panel.LaunchSurface(AgentSurface.Gui);
         Assert.Null(submitted);
@@ -233,7 +237,7 @@ public sealed class FreeHandCatalogTests
         using var session = AwTestApp.Fresh();
         using var desktop = new DesktopAgentCatalog(new AgentCatalog(session.Paths), enabled: true);
         using var store = new JsonProviderStore(session.Paths);
-        store.Update(static document => document.Providers.AddRange([CreateProvider(), CreateProvider("other")]));
+        store.Update(static document => document.Providers.AddRange([CreateProvider(), CreateProvider("other", ProviderProtocol.OpenAIChat)]));
         var panel = new AwAgentLaunchPanel
         {
             SelectedAgentId = "freehand",
@@ -254,8 +258,10 @@ public sealed class FreeHandCatalogTests
         Assert.Equal("model", panel.CurrentSelectedModelId);
     }
 
-    [Fact]
-    public async Task Backend_revalidates_provider_and_model_and_requires_credentials_outside_loopback()
+    [Theory]
+    [InlineData(ProviderProtocol.OpenAIResponses)]
+    [InlineData(ProviderProtocol.OpenAIChat)]
+    public async Task Backend_revalidates_provider_and_model_and_requires_credentials_outside_loopback(ProviderProtocol protocol)
     {
         var token = TestContext.Current.CancellationToken;
         using var session = AwTestApp.Fresh();
@@ -263,7 +269,7 @@ public sealed class FreeHandCatalogTests
         using var store = new JsonProviderStore(session.Paths);
         using var providers = new ModelProviderService(store, new MemorySecretStore());
         var resolver = new FreeHandBackendResolver(desktop, providers);
-        var direct = CreateProvider();
+        var direct = CreateProvider(protocol: protocol);
         var profile = new AgentProfile { DefaultBackend = "provider:other", Model = "other-model" };
         var project = new Project { AgentBackends = { ["freehand"] = "provider:direct" } };
         Assert.Equal("provider:direct", FreeHandBackendResolver.PreferredBackend(project, profile));
@@ -274,7 +280,7 @@ public sealed class FreeHandCatalogTests
 
         var backend = resolver.Resolve("provider:direct", "model");
         Assert.Equal("http://127.0.0.1:9999/v1", backend.Endpoint);
-        Assert.Equal(ProviderProtocol.OpenAIResponses, backend.Protocol);
+        Assert.Equal(protocol, backend.Protocol);
         Assert.Equal("model", Assert.Single(backend.Models).Id);
         Assert.Null(await resolver.ReadSecretAsync(backend, token));
         Assert.Throws<InvalidOperationException>(() => resolver.Resolve("provider:direct", "disabled"));
@@ -285,6 +291,10 @@ public sealed class FreeHandCatalogTests
 
         direct.Enabled = true;
         direct.BaseUrl = "http://example.invalid/v1";
+        await providers.SaveAsync(direct, cancellationToken: token);
+        Assert.Throws<InvalidOperationException>(() => resolver.Resolve("provider:direct", "model"));
+        direct.BaseUrl = protocol == ProviderProtocol.OpenAIChat
+            ? "https://example.invalid/v1/responses" : "https://example.invalid/v1/chat/completions";
         await providers.SaveAsync(direct, cancellationToken: token);
         Assert.Throws<InvalidOperationException>(() => resolver.Resolve("provider:direct", "model"));
         direct.BaseUrl = "https://example.invalid";
@@ -305,7 +315,7 @@ public sealed class FreeHandCatalogTests
             Name = id,
             Protocol = protocol,
             Enabled = enabled,
-            BaseUrl = "http://127.0.0.1:9999/v1/responses",
+            BaseUrl = "http://127.0.0.1:9999/v1/" + (protocol == ProviderProtocol.OpenAIChat ? "chat/completions/" : "responses"),
             Models = [new() { Id = "model" }, new() { Id = "disabled", Enabled = false }],
         };
 

@@ -272,7 +272,7 @@ public sealed class AwAgentTurnBridge : IDisposable
         _backgroundShells = new AwBackgroundShellTracker(
             _state.ActivityTray,
             _timeProvider,
-            dispatchUi: _dispatcher is null ? null : PostOnUi,
+            dispatchUi: PostOnUi,
             isProcessAlive: isProcessAlive,
             isTurnActive: () => IsTurnActive);
         _state.HostVisibilityChanged += OnHostVisibilityChanged;
@@ -466,6 +466,7 @@ public sealed class AwAgentTurnBridge : IDisposable
             Telemetry?.StopTurn();
             _autonomousTurnTaskIds.Clear();
             StopBackgroundWorkOnUi();
+            if (_state.Messages.Count == 0) _backgroundShells.ClearFreeHandJobs();
             _subagents.Reset();
             _spilledToolOutputIds.Clear();
             _activeAssistantItem = null;
@@ -582,6 +583,7 @@ public sealed class AwAgentTurnBridge : IDisposable
             _replayAssistantItem = null;
             _latestSessionCursorId = null;
             _state.Messages.Clear();
+            _backgroundShells.ClearFreeHandJobs();
             _state.ActivityTray.WorkflowTasks.Clear();
             _state.ActivityTray.NotifyDerivedChanged();
             _impactedDiffStats.Clear();
@@ -2062,8 +2064,9 @@ public sealed class AwAgentTurnBridge : IDisposable
             cancellationToken).ConfigureAwait(false);
         if (string.IsNullOrEmpty(chosen.OptionId) && !_disposed)
         {
-            RunOnUiSync(() => _state.AppendDiagnosticLine(
-                $"Permission request for '{toolLabel}' cancelled without a user selection."));
+            void ReportCancellation() => _state.AppendDiagnosticLine($"Permission request for '{toolLabel}' cancelled without a user selection.");
+            if (isFreeHand) PostOnUi(ReportCancellation);
+            else RunOnUiSync(ReportCancellation);
         }
 
         return chosen;
@@ -3524,7 +3527,7 @@ public sealed class AwAgentTurnBridge : IDisposable
             SyncWorkflowTasksOnUi(update.WorkflowTasks);
         }
 
-        if (!toolEvt.IsReplay)
+        if (!toolEvt.IsReplay && !_state.Composer.IsFreeHand)
         {
             _backgroundShells.TryHandleToolCall(update, HasActiveRootTurnOnUi());
         }

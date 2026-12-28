@@ -21,6 +21,7 @@ public sealed record FreeHandEvent(Guid TurnId, string Kind)
     public string? Command { get; init; }
     public int? TimeoutSeconds { get; init; }
     public bool? Background { get; init; }
+    public string? JobId { get; init; }
     public string? RequestId { get; init; }
     public string? Mode { get; init; }
     public long? ModeRevision { get; init; }

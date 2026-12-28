@@ -2,14 +2,25 @@
 
 > 2026-12-27 · 方案 B · Octopus `22541249`、ShoneCode `7746579`。这是独立学习分支的桌面开发设计，代码签名和新增路径为建议。已有架构见 [Octopus 系统架构](ocopus系统架构.md)。
 
-### P3、P4 联合验收说明（2026-12-28）
+### P5 实现与验收入口（2026-12-28）
 
-桌面已接入前台 Bash 和会话恢复。使用本机项目或 worktree，选择 FreeHand 和已启用的自定义 OpenAI Responses 供应商。Windows 使用 Git Bash，Linux 和 macOS 使用 bash。缺少 Bash 时仍可对话，下一回合会重新检测。后台任务留到 P5。
+P0–P5 已实现。打开本机项目或 worktree，选择 FreeHand、已启用的 OpenAI Responses 或 Chat Completions 供应商及模型。可以填写 API 根地址，也可以填写与所选协议匹配的完整地址。只允许 HTTPS 或本机回环 HTTP。Windows 使用 Git Bash，Linux 和 macOS 使用 bash。缺少 Bash 时仍可对话，下一回合会重新检测。
+
+- **后台执行**　可要求模型使用 `background=true`。授权卡显示后台标识、目录和超时。工具步骤中的任务 ID 表示启动成功，最终结果见输入框上方的「后台终端」。展开命令行可查看输出、复制日志或单独终止任务。正常结束回合后，任务仍可运行和接收输出，期间不会空闲挂起。后续回合不会自动收到后台输出。
+- **停止与关闭**　停止当前回合会结束本回合启动的任务，保留先前回合的任务。关闭 FreeHand 顶部标签、清空对话或切换历史会话都会停止原会话的所有任务并关闭日志。立即从侧栏重开同一标签时，会等待上一次关闭完成。重启时仅回放任务结果，缺少最终记录时显示「已中断，结果未知」，不会按旧 PID 操作进程。
+- **任务日志**　位于应用数据目录的 `freehand/v1/<项目 ID>/<会话 ID>/jobs/<任务 ID>.log`。按行排除常见凭据，单文件上限 1 MiB，托盘显示最近的部分输出。打开会话及后续启动任务时检查本会话日志，新建会话时也检查同项目已关闭的会话，清理修改时间超过 7 天的任务日志。历史与审批记录独立保留。脱敏不能识别所有私人信息，仍应避免将敏感内容写入命令和输出。
+- **兼容性**　保留 P4 的 Responses 会话。变更供应商、API 地址或协议后，请新建对话，历史不会跨端点共享。两种协议都已用本机模拟 SSE 服务及 Windows Git Bash 验证。
+
+**快速验收**　在「每次询问」模式发送下面的提示。核对审批卡后允许本次，展开「后台终端」查看 `ready`。再发一条普通消息，确认任务仍在运行。点击「终止」后重开会话，应看到「已停止」和原有日志，且不会重新执行或弹出审批。
+
+> 请用 Bash 工具执行 `echo ready && sleep 60 && echo done`，设置 `background=true`。启动后只回复任务 ID，不要等待结束。
+
+### P3、P4 联合验收说明（2026-12-28）
 
 - **权限**　新建对话默认每次询问。每条命令只能允许本次或拒绝本次。完全访问仍受插件拒绝和强制询问约束。Bash 以当前用户权限执行，未启用沙箱。审批记录写入失败会阻止命令启动。
 - **重开**　从标签右上角的历史列表选择同一项目、工作区和供应商的会话。切换供应商会新建对话。关闭“重启恢复”后，历史仍可手动打开。清空对话会生成新会话 ID。已打开的会话优先聚焦原标签。
 - **上下文**　模型只读取 `model/transcript.json` 中的会话内容。删除旧内容后，历史仍能显示原文、工具结果和审批来源。重启时若上下文损坏，可查看历史并点击“恢复备份”使用 `model/last-good.json`，或新建会话。P2 仅保存模型上下文，缺少归属元数据和日志，不能直接按 P4 会话恢复。
-- **验收入口**　[核心测试](../tests/Octopus.FreeHand.Tests/) 覆盖模型请求、编辑、存储和进程生命周期。[桌面执行测试](../tests/Octopus.App.Tests/FreeHandExecutionTests.cs) 验证审批与恢复的完整调用链，[桌面会话测试](../tests/Octopus.App.Tests/FreeHandDesktopTests.cs) 覆盖重启开关、工作区隔离及多标签聚焦。
+- **验收入口**　[核心测试](../tests/Octopus.FreeHand.Tests/) 覆盖模型请求、编辑、存储和进程生命周期。[桌面执行测试](../tests/Octopus.App.Tests/FreeHandExecutionTests.cs) 验证审批与恢复，[后台任务测试](../tests/Octopus.App.Tests/FreeHandExecutionTests.Background.cs) 覆盖按任务停止、跨回合取消、工作区隔离、关闭和空闲恢复，[桌面会话测试](../tests/Octopus.App.Tests/FreeHandDesktopTests.cs) 覆盖两种模型协议、重启开关及多标签聚焦。
 
 ## 1. 目标与实施决策
 
@@ -478,9 +489,14 @@ ShoneCode 的测试迁入本仓库时采用 xUnit v3，异步测试传递 `TestC
 ```powershell
 dotnet build Octopus.slnx -c Release
 dotnet test tests/Octopus.FreeHand.Tests -c Release --no-build
+dotnet test tests/Octopus.Platform.Tests -c Release --no-build
 dotnet test tests/Octopus.Acp.Tests -c Release --no-build
+dotnet test tests/Octopus.Terminal.Tests -c Release --no-build
+dotnet test tests/Octopus.Terminal.AwAUI.Tests -c Release --no-build
 dotnet test tests/Octopus.Agents.Tests -c Release --no-build
 & 'tests/Octopus.App.Tests/bin/Release/net11.0/Octopus.App.Tests.exe' -class Octopus.App.Tests.FreeHandDesktopTests
+& 'tests/Octopus.App.Tests/bin/Release/net11.0/Octopus.App.Tests.exe' -class Octopus.App.Tests.FreeHandExecutionTests
+& 'tests/Octopus.App.Tests/bin/Release/net11.0/Octopus.App.Tests.exe' -class Octopus.App.Tests.BackgroundShellConvergenceTests
 dotnet run --project src/Octopus.App -c Release --no-build
 ```
 

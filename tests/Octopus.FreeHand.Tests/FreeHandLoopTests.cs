@@ -83,11 +83,13 @@ public sealed partial class FreeHandLoopTests
     [InlineData("data: {\"error\":{\"message\":\"private-data\"}}\n\n")]
     [InlineData("missing-done")]
     [InlineData("error-then-finish")]
+    [InlineData("error-instead-of-done")]
     public async Task TruncatedOrFailedStreamCannotRequestACommand(string ending)
     {
         var suffix = ending switch
         {
             "missing-done" => Delta("{}", "\"tool_calls\""),
+            "error-instead-of-done" => Delta("{}", "\"tool_calls\"") + "event: error\n" + Done,
             "error-then-finish" => "data: {\"error\":{\"message\":\"private-data\"}}\n\n" + Finish("tool_calls"),
             "length" or "stop" or "content_filter" => Finish(ending),
             _ => ending,

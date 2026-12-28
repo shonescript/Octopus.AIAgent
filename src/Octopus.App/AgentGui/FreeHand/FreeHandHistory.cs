@@ -1,5 +1,6 @@
 using System.Globalization;
 using System.Text.Json;
+using System.Text.RegularExpressions;
 using Octopus.Acp.Protocol;
 using Octopus.App.Localization;
 using Octopus.FreeHand.Sessions;
@@ -30,7 +31,7 @@ internal sealed class FreeHandReplay
     }
 }
 
-internal static class FreeHandHistory
+internal static partial class FreeHandHistory
 {
     internal static FreeHandScope Scope(FreeHandBinding binding, string directory) =>
         new(binding.ProjectId, binding.WorkspaceId, Path.TrimEndingDirectorySeparator(Path.GetFullPath(directory)),
@@ -60,7 +61,7 @@ internal static class FreeHandHistory
         await Task.CompletedTask.ConfigureAwait(ConfigureAwaitOptions.ForceYielding);
         try
         {
-            return Page(Store(dataDirectory, binding, workingDirectory), cursor, cancellationToken);
+            return Page(Store(dataDirectory, binding, workingDirectory), binding.EndpointId, cursor, cancellationToken);
         }
         catch (Exception error) when (IsStorageError(error))
         {
@@ -68,12 +69,13 @@ internal static class FreeHandHistory
         }
     }
 
-    internal static AcpSessionListResult Page(FreeHandSessionStore store, string? cursor, CancellationToken cancellationToken)
+    internal static AcpSessionListResult Page(FreeHandSessionStore store, string? endpointId, string? cursor, CancellationToken cancellationToken)
     {
         const int pageSize = 50;
         var offset = 0;
         if (cursor is not null && !int.TryParse(cursor, NumberStyles.None, CultureInfo.InvariantCulture, out offset)) return new();
         var entries = store.List(cancellationToken);
+        if (endpointId is not null) entries = entries.Where(item => item.EndpointId == endpointId).ToArray();
         if (offset >= entries.Count) return new();
         return new()
         {
@@ -97,12 +99,23 @@ internal static class FreeHandHistory
         new(AppLangResources.Get(error is FreeHandOccupiedException
             ? AppLangResourceKind.FreeHandOccupied : AppLangResourceKind.FreeHandContextFailed));
 
-    internal static string Clean(string text) => AwSessionTranscriptExporter.SanitizeText(text, maskHomeDirectory: false);
+    // Headers and assignments may contain quoted values with spaces. Do not expose the rest of the line.
+    [GeneratedRegex("""\b((?:[\w-]{1,80}[_-])?(?:authorization|api[_-]?key|token|password|secret))["']?[ \t]*[:=][^\r\n]*""",
+        RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
+    private static partial Regex CredentialLine();
+
+    internal static string Clean(string text) =>
+        CredentialLine().Replace(AwSessionTranscriptExporter.SanitizeText(text, maskHomeDirectory: false), "$1=[REDACTED]");
 
     internal static AcpToolCallEvent Tool(FreeHandEvent item, string sessionId, string directory)
     {
-        var failed = item.Status is not ("Pending" or "Running" or "Completed");
-        var output = item.Status == "Interrupted" ? AppLangResources.Get(AppLangResourceKind.FreeHandInterrupted) : item.Text;
+        var failed = item.Status is not ("Pending" or "Running" or "Completed" or "BackgroundStarted");
+        var output = item.Status switch
+        {
+            "Interrupted" => AppLangResources.Get(AppLangResourceKind.FreeHandInterrupted),
+            "BackgroundStarted" => AppLangResources.Format(AppLangResourceKind.FreeHandBackgroundStarted, item.JobId ?? ""),
+            _ => item.Text,
+        };
         if (item.Truncated == true) output += "\n" + AppLangResources.Get(AppLangResourceKind.FreeHandTruncated);
         return new(new AcpToolCallUpdate
         {
@@ -117,8 +130,15 @@ internal static class FreeHandHistory
             },
             Kind = "execute",
             Command = item.Command,
+            IsBackground = item.Background == true,
             WorkingDirectory = directory,
-            Status = item.Status switch { "Pending" => "pending", "Running" => "in_progress", "Completed" => "completed", _ => "failed" },
+            Status = item.Status switch
+            {
+                "Pending" => "pending",
+                "Running" => "in_progress",
+                "Completed" or "BackgroundStarted" => "completed",
+                _ => "failed",
+            },
             ExitCode = item.ExitCode,
             Stdout = failed ? null : output,
             Stderr = failed ? output : null,

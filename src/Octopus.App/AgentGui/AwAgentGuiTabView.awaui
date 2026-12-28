@@ -270,6 +270,7 @@
                             OnFocusTaskOwner="@OnFocusTaskOwner"
                             OnSelectSubagent="@OnSelectSubagent"
                             OnStopSubagent="@OnStopSubagent"
+                            OnStopShell="@OnStopShell"
                             OnDismissShell="@OnDismissShell"
                             OnFocusCollab="@OnFocusCollab" />
 
@@ -590,6 +591,8 @@
 
     public Action<AwSubagentActivityItem>? OnStopSubagent { get; set; }
 
+    public Action<string>? OnStopShell { get; set; }
+
     public Action<string>? OnDismissShell { get; set; }
 
     public Action<string>? OnFocusCollab { get; set; }
@@ -777,6 +780,7 @@
         OnClearTimeline = next.OnClearTimeline;
         OnLogout = next.OnLogout;
         OnStopSubagent = next.OnStopSubagent;
+        OnStopShell = next.OnStopShell;
         OnDismissShell = next.OnDismissShell;
         OnFocusCollab = next.OnFocusCollab;
         OnComposerRowsChanged = next.OnComposerRowsChanged;

@@ -19,7 +19,7 @@ using static Octopus.FreeHand.Tests.LocalSseFixture;
 
 namespace Octopus.App.Tests;
 
-public sealed class FreeHandExecutionTests
+public sealed partial class FreeHandExecutionTests
 {
     [Fact]
     public async Task A_missing_shell_keeps_text_working_and_the_next_turn_probes_again()
@@ -60,6 +60,27 @@ public sealed class FreeHandExecutionTests
         Assert.True(controller.Bridge.TryApprove(card.Id));
         await Assert.ThrowsAsync<InvalidOperationException>(() => turn.WaitAsync(TimeSpan.FromSeconds(10), ct));
         Assert.Empty(shell.Calls);
+        Assert.Single(server.Requests);
+    }
+
+    [Theory]
+    [InlineData(ProviderProtocol.OpenAIResponses)]
+    [InlineData(ProviderProtocol.OpenAIChat)]
+    public async Task Full_never_runs_a_background_call_from_a_truncated_stream(ProviderProtocol protocol)
+    {
+        var ct = TestContext.Current.CancellationToken;
+        const string arguments = """{"command":"echo blocked","background":true}""";
+        await using var server = protocol == ProviderProtocol.OpenAIChat
+            ? new LocalSseFixture(Call(arguments: arguments) + Delta("{}", "\"tool_calls\""))
+            : Responses(ResponseStart + ResponseFunction(0, "one", arguments, out _));
+        var shell = new RecordingShell();
+        using var host = await StartAsync(shell, ct);
+        var controller = await OpenAsync(host, server, protocol, ct);
+        await controller.SelectPermissionAsync(PermissionModes.Full, ct);
+        await Assert.ThrowsAsync<InvalidOperationException>(() => controller.SendPromptAsync("check", cancellationToken: ct));
+        Assert.Empty(shell.Calls);
+        Assert.Empty(Approvals(host));
+        Assert.Empty(controller.Bridge.PendingApprovals);
         Assert.Single(server.Requests);
     }
 
@@ -151,15 +172,20 @@ public sealed class FreeHandExecutionTests
         Assert.Contains("Denied", server.Requests[1].GetRawText());
     }
 
-    [Fact]
-    public async Task Full_persists_approval_before_execution_and_reopening_preserves_history_without_restoring_deleted_context()
+    [Theory]
+    [InlineData(ProviderProtocol.OpenAIResponses)]
+    [InlineData(ProviderProtocol.OpenAIChat)]
+    public async Task Full_persists_approval_before_execution_and_reopening_preserves_history_without_restoring_deleted_context(
+        ProviderProtocol protocol)
     {
         var ct = TestContext.Current.CancellationToken;
-        await using var server = Responses(ResponseText("OLD_REPLY"), ResponseCall("compact", "edit context"),
-            ResponseText("NEW_REPLY"), ResponseText("RESUMED_REPLY"));
+        await using var server = protocol == ProviderProtocol.OpenAIChat
+            ? new LocalSseFixture(Text("OLD_REPLY") + Finish("stop"), Call(id: "compact", arguments: """{"command":"edit context"}""")
+                + Finish("tool_calls"), Text("NEW_REPLY") + Finish("stop"), Text("RESUMED_REPLY") + Finish("stop"))
+            : Responses(ResponseText("OLD_REPLY"), ResponseCall("compact", "edit context"), ResponseText("NEW_REPLY"), ResponseText("RESUMED_REPLY"));
         var shell = new RecordingShell();
         using var host = await StartAsync(shell, ct);
-        var controller = await OpenAsync(host, server, ct);
+        var controller = await OpenAsync(host, server, protocol, ct);
         var id = controller.SessionId;
         Assert.NotNull(id);
         var path = Path.Combine(host.Root, "example.txt");
@@ -309,8 +335,12 @@ public sealed class FreeHandExecutionTests
         return host;
     }
 
+    private static Task<AwAcpSessionController> OpenAsync(
+        LiveRuntimeTestHost host, LocalSseFixture server, CancellationToken cancellationToken) =>
+        OpenAsync(host, server, ProviderProtocol.OpenAIResponses, cancellationToken);
+
     private static async Task<AwAcpSessionController> OpenAsync(
-        LiveRuntimeTestHost host, LocalSseFixture server, CancellationToken cancellationToken)
+        LiveRuntimeTestHost host, LocalSseFixture server, ProviderProtocol protocol, CancellationToken cancellationToken)
     {
         var runtime = host.Runtime;
         var directory = Directory.CreateDirectory(Path.Combine(host.Root, "project")).FullName;
@@ -318,7 +348,7 @@ public sealed class FreeHandExecutionTests
         var provider = await AwAppHost.Get<IModelProviderService>().SaveAsync(new()
         {
             Name = "local",
-            Protocol = ProviderProtocol.OpenAIResponses,
+            Protocol = protocol,
             BaseUrl = server.Endpoint,
             Models = [new() { Id = "m" }],
         }, cancellationToken: cancellationToken);
@@ -352,6 +382,7 @@ public sealed class FreeHandExecutionTests
     {
         internal List<BashRequest> Calls { get; } = [];
         internal Action? OnStart { get; set; }
+        internal Func<BashRequest, CancellationToken, Task<BashResult>>? ExecuteAsync { get; init; }
         internal bool Available { get; set; } = true;
         internal string? Executable { get; set; }
 
@@ -364,6 +395,7 @@ public sealed class FreeHandExecutionTests
             Assert.Equal("project", Path.GetFileName(workingDirectory));
             OnStart?.Invoke();
             Calls.Add(request);
+            if (ExecuteAsync is not null) return ExecuteAsync(request, cancellationToken);
             return Task.FromResult(new BashResult(BashStatus.Completed, 0, "SHELL_OUTPUT", false));
         }
     }

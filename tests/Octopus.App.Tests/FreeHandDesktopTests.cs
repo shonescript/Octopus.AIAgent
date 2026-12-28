@@ -26,8 +26,10 @@ public sealed class FreeHandDesktopTests
         public string FindBash() => typeof(TestLocator).Assembly.Location;
     }
 
-    [Fact]
-    public async Task Worktree_uses_custom_responses_without_an_external_session_or_remote_attachment()
+    [Theory]
+    [InlineData(ProviderProtocol.OpenAIResponses)]
+    [InlineData(ProviderProtocol.OpenAIChat)]
+    public async Task Worktree_uses_custom_OpenAI_endpoint_without_an_external_session_or_remote_attachment(ProviderProtocol protocol)
     {
         var ct = TestContext.Current.CancellationToken;
         var external = new CollabHeadlessAttachRegressionTests.RecordingAcpSessionFactory();
@@ -39,18 +41,22 @@ public sealed class FreeHandDesktopTests
         });
         var runtime = host.Runtime;
         var authenticated = false;
-        await using var server = new LocalSseFixture(LocalSseFixture.ResponseCall("call_a", "pwd"),
-            LocalSseFixture.ResponseText("第一个", "回答"), LocalSseFixture.ResponseText("第二个回答"))
+        var chat = protocol == ProviderProtocol.OpenAIChat;
+        await using var server = new LocalSseFixture(
+            chat ? LocalSseFixture.Call(id: "call_a") + LocalSseFixture.Finish("tool_calls") : LocalSseFixture.ResponseCall("call_a", "pwd"),
+            chat ? LocalSseFixture.Text("第一个") + LocalSseFixture.Text("回答") + LocalSseFixture.Finish("stop")
+                : LocalSseFixture.ResponseText("第一个", "回答"),
+            chat ? LocalSseFixture.Text("第二个回答") + LocalSseFixture.Finish("stop") : LocalSseFixture.ResponseText("第二个回答"))
         {
-            RequestPath = "/v1/custom/responses",
+            RequestPath = chat ? "/v1/custom/chat/completions" : "/v1/custom/responses",
             OnHeader = line => authenticated |= line.Equals("Authorization: Bearer fake-key", StringComparison.OrdinalIgnoreCase),
         };
         var providers = AwAppHost.Get<IModelProviderService>();
         var provider = await providers.SaveAsync(new()
         {
-            Name = "Custom OpenAI (Responses)",
-            Protocol = ProviderProtocol.OpenAIResponses,
-            BaseUrl = server.Endpoint + "/custom",
+            Name = "Custom OpenAI",
+            Protocol = protocol,
+            BaseUrl = server.Endpoint + (chat ? "/custom/chat/completions/" : "/custom"),
             Models = [new() { Id = "first-model" }, new() { Id = "second-model" }],
         }, "fake-key", ct);
         var backend = AgentBackendRefs.Provider(provider.Id);
@@ -146,7 +152,17 @@ public sealed class FreeHandDesktopTests
         Assert.DoesNotContain("EXCLUDED_GUIDANCE", body);
         Assert.DoesNotContain("PRIVATE_FILE_CONTENT", body);
         Assert.False(request.TryGetProperty("previous_response_id", out _));
-        Assert.False(request.GetProperty("store").GetBoolean());
+        if (chat)
+        {
+            var messages = request.GetProperty("messages").EnumerateArray();
+            var denied = Assert.Single(messages, static m => m.GetProperty("role").ValueEquals("tool"));
+            Assert.Equal("call_a", denied.GetProperty("tool_call_id").GetString());
+            Assert.Contains("Denied", denied.GetProperty("content").GetString());
+        }
+        else
+        {
+            Assert.False(request.GetProperty("store").GetBoolean());
+        }
         var transcript = Assert.Single(Directory.GetFiles(host.Root, "transcript.json", SearchOption.AllDirectories));
         var saved = await File.ReadAllTextAsync(transcript, ct);
         Assert.DoesNotContain("fake-key", saved);
@@ -354,6 +370,46 @@ public sealed class FreeHandDesktopTests
         Assert.False(composer.FreeHandModelReady);
         await Assert.ThrowsAsync<InvalidOperationException>(() => controller.SendPromptAsync("blocked", cancellationToken: ct));
         Assert.Equal(2, server.Requests.Count);
+    }
+
+    [Fact]
+    public async Task Changing_the_API_on_the_same_provider_and_URL_isolates_live_and_saved_conversations()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        using var host = await LiveRuntimeTestHost.StartAsync(ct, static services =>
+            services.AddSingleton(static sp => new DesktopAgentCatalog(sp.GetRequiredService<IAgentCatalog>(), enabled: true)));
+        var runtime = host.Runtime;
+        await runtime.AddProjectAsync(host.Root, cancellationToken: ct);
+        await using var server = new LocalSseFixture(LocalSseFixture.ResponseText("saved")) { RequestPath = "/v1/responses" };
+        var backend = await SaveProviderAsync(server, ct);
+        var pane = runtime.OpenAgentTab("freehand", launch: new() { BackendRef = backend, Model = "m" });
+        Assert.NotNull(pane);
+        var controller = Assert.IsType<AwAcpSessionController>(runtime.FindAgentSession(pane.Id));
+        await controller.SendPromptAsync("only for Responses", cancellationToken: ct);
+        var savedId = controller.SessionId;
+        Assert.NotNull(savedId);
+
+        var providers = AwAppHost.Get<IModelProviderService>();
+        Assert.True(AgentBackendRefs.TryParseProvider(backend, out var id));
+        var provider = providers.Find(id);
+        Assert.NotNull(provider);
+        provider.Protocol = ProviderProtocol.OpenAIChat;
+        await providers.SaveAsync(provider, cancellationToken: ct);
+        await Assert.ThrowsAsync<InvalidOperationException>(() => controller.SendPromptAsync("stale", cancellationToken: ct));
+        await controller.ResetForFreshSessionAsync(ct);
+        var chatId = controller.SessionId;
+        Assert.NotNull(chatId);
+        Assert.NotEqual(savedId, chatId);
+        Assert.Equal(chatId, Assert.Single(await runtime.ListAgentHistorySessionsAsync(pane.Id, ct)).SessionId);
+        Assert.False(await controller.LoadHistorySessionAsync(savedId, cancellationToken: ct));
+        Assert.Equal(chatId, controller.SessionId);
+        Assert.Empty(controller.State.Messages);
+
+        provider.Protocol = ProviderProtocol.OpenAIResponses;
+        await providers.SaveAsync(provider, cancellationToken: ct);
+        Assert.True(await controller.LoadHistorySessionAsync(savedId, cancellationToken: ct));
+        Assert.Single(controller.State.Messages, static m => m.VisibleUserText == "only for Responses");
+        Assert.Single(server.Requests);
     }
 
     [Fact]

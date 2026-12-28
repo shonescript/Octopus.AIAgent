@@ -1,5 +1,6 @@
 using System.Text.Json;
 using Octopus.FreeHand.Context;
+using Octopus.FreeHand.Shell;
 
 namespace Octopus.FreeHand.Sessions;
 
@@ -78,6 +79,35 @@ public sealed class FreeHandSessionStore(string projectDirectory, FreeHandScope 
         return entries.OrderByDescending(static item => item.UpdatedAt).ThenBy(static item => item.SessionId, StringComparer.Ordinal).ToArray();
     }
 
+    private void CleanClosedSessions(string current, DateTimeOffset now, CancellationToken cancellationToken)
+    {
+        // Conversations that are never resumed must still age out when this project is used again.
+        try
+        {
+            foreach (var path in Directory.EnumerateDirectories(projectDirectory, "fh-*"))
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                if (path == current || !ValidId(Path.GetFileName(path)) || !Directory.Exists(Path.Combine(path, "jobs"))) continue;
+                try
+                {
+                    CheckPath(path);
+                    var file = Path.Combine(path, "session.lock");
+                    CheckPath(file);
+                    using var handle = new FileStream(file, FileMode.Open, FileAccess.ReadWrite, FileShare.None);
+                    BackgroundJobRegistry.CleanExpiredLogs(path, now);
+                }
+                catch (Exception error) when (error is IOException or UnauthorizedAccessException or InvalidDataException)
+                {
+                    // Skip live sessions and folders that cannot safely be opened.
+                }
+            }
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException)
+        {
+            System.Diagnostics.Trace.TraceWarning("FreeHand project log cleanup failed ({0}).", error.GetType().Name);
+        }
+    }
+
     public async Task<FreeHandSessionLease> OpenAsync(
         string? sessionId, string model, string? endpointId, bool validateOnly, CancellationToken cancellationToken)
     {
@@ -150,8 +180,15 @@ public sealed class FreeHandSessionStore(string projectDirectory, FreeHandScope 
                 lease.ContextDamaged = true;
             }
 
-            if (create) lease.Update(meta);
-            else lease.Recover(decisions);
+            if (create)
+            {
+                CleanClosedSessions(directory, now, cancellationToken);
+                lease.Update(meta);
+            }
+            else
+            {
+                lease.Recover(decisions);
+            }
             return lease;
         }
         catch
@@ -164,6 +201,7 @@ public sealed class FreeHandSessionStore(string projectDirectory, FreeHandScope 
 
 public sealed class FreeHandSessionLease : IAsyncDisposable
 {
+    private readonly Lock _writer = new();
     private readonly FileStream _handle;
     private readonly FreeHandJournal _history;
     private readonly FreeHandJournal _approvals;
@@ -248,12 +286,18 @@ public sealed class FreeHandSessionLease : IAsyncDisposable
                 _approvals.Append(pending with { EventId = Guid.NewGuid(), Kind = "finished", Status = "Interrupted" });
             }
         }
+        var finishedJobs = _replay.Where(static e => e.Kind == "job").Select(static e => (e.TurnId, e.JobId)).ToHashSet();
         foreach (var item in _replay.Where(static e => e.Kind == "tool")
             .GroupBy(static e => (e.TurnId, e.CallId)).Select(static group => group.Last()).ToArray())
         {
             if (item.Status is "Pending" or "Running")
             {
                 _replay.Add(_history.Append(item with { EventId = Guid.NewGuid(), Status = "Interrupted" }));
+            }
+            else if (item is { Status: "BackgroundStarted", JobId: { } id } && !finishedJobs.Contains((item.TurnId, id)))
+            {
+                // The launching turn can have ended successfully long before the desktop stopped.
+                _replay.Add(_history.Append(item with { Kind = "job", EventId = Guid.NewGuid(), Status = "Interrupted" }));
             }
         }
 
@@ -289,15 +333,36 @@ public sealed class FreeHandSessionLease : IAsyncDisposable
 
     public void History(FreeHandEvent item)
     {
-        EnsureWritable();
-        _history.Append(item);
+        lock (_writer)
+        {
+            EnsureWritable();
+            _history.Append(item);
+        }
     }
 
     public void Approval(FreeHandEvent item)
     {
-        EnsureWritable();
-        _approvals.Append(item);
+        lock (_writer)
+        {
+            EnsureWritable();
+            _approvals.Append(item);
+        }
     }
 
-    public ValueTask DisposeAsync() => _handle.DisposeAsync();
+    public void FinishJob(FreeHandEvent item)
+    {
+        // A later turn can damage the editable context. Already running jobs still have to close their audit trail.
+        lock (_writer)
+        {
+            ObjectDisposedException.ThrowIf(_handle.SafeFileHandle.IsClosed, this);
+            if (ValidationOnly || item is not { Kind: "job", JobId: not null, RequestId: not null }) throw new InvalidOperationException();
+            _approvals.Append(item with { Kind = "finished", EventId = Guid.NewGuid() });
+            _history.Append(item);
+        }
+    }
+
+    public ValueTask DisposeAsync()
+    {
+        lock (_writer) return _handle.DisposeAsync();
+    }
 }

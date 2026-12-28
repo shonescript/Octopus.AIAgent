@@ -7,6 +7,7 @@ using Octopus.App.Localization;
 using Octopus.App.Services;
 using Octopus.Core.Agents;
 using Octopus.Core.Projects;
+using Octopus.FreeHand;
 
 namespace Octopus.App.AgentGui.FreeHand;
 
@@ -14,8 +15,16 @@ internal sealed record FreeHandBackend(
     string BackendRef, string ProviderId, string DisplayName, string Endpoint, ProviderProtocol Protocol,
     string ModelId, IReadOnlyList<EngineModel> Models, IReadOnlyDictionary<string, string> Headers)
 {
-    // A provider can keep its ID after an endpoint change. Never resume into a different endpoint.
-    internal string EndpointId => Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(Endpoint)));
+    internal FreeHandProtocol RequestProtocol => Protocol switch
+    {
+        ProviderProtocol.OpenAIChat => FreeHandProtocol.ChatCompletions,
+        ProviderProtocol.OpenAIResponses => FreeHandProtocol.Responses,
+        _ => throw new InvalidOperationException(AppLangResources.Get(AppLangResourceKind.FreeHandProviderUnavailable)),
+    };
+
+    // Keep the existing Responses fingerprint while isolating Chat sessions even on the same provider and URL.
+    internal string EndpointId => Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(
+        Protocol == ProviderProtocol.OpenAIResponses ? Endpoint : ProviderProtocolNames.OpenAIChat + ":" + Endpoint)));
 }
 
 internal sealed class FreeHandBackendResolver(
@@ -25,7 +34,7 @@ internal sealed class FreeHandBackendResolver(
 {
     // Team and CoWork records require an ephemeral proxy. FreeHand only connects to the user's direct API endpoints.
     internal static bool Supports(ModelProviderRecord provider) =>
-        provider is { Enabled: true, Protocol: ProviderProtocol.OpenAIResponses }
+        provider is { Enabled: true, Protocol: ProviderProtocol.OpenAIResponses or ProviderProtocol.OpenAIChat }
         && !string.IsNullOrWhiteSpace(provider.Id)
         && !CoWorkProviderIds.IsCoWorkProvider(provider.Id) && !TeamProviderIds.IsTeamProvider(provider.Id);
 
@@ -69,20 +78,28 @@ internal sealed class FreeHandBackendResolver(
         }
 
         var endpoint = string.IsNullOrWhiteSpace(provider.BaseUrl) ? "https://api.openai.com/v1" : provider.BaseUrl.Trim().TrimEnd('/');
-        if (!Uri.TryCreate(endpoint, UriKind.Absolute, out var uri)
+        if (endpoint.Any(char.IsControl) || endpoint.Contains('\\') || !Uri.TryCreate(endpoint, UriKind.Absolute, out var uri)
             || !(uri.Scheme == Uri.UriSchemeHttps || uri.Scheme == Uri.UriSchemeHttp && uri.IsLoopback)
             || uri.UserInfo.Length > 0 || uri.Query.Length > 0 || uri.Fragment.Length > 0)
         {
             throw Error(AppLangResourceKind.FreeHandInvalidEndpoint);
         }
 
-        if (endpoint.EndsWith("/responses", StringComparison.OrdinalIgnoreCase))
-        {
-            endpoint = endpoint[..^"/responses".Length];
-        }
-        else if (uri.AbsolutePath == "/")
+        // The SDK appends the operation. Accept either an API root or the full URL for the selected protocol.
+        var operation = provider.Protocol == ProviderProtocol.OpenAIChat ? "/chat/completions" : "/responses";
+        if (uri.AbsolutePath == "/")
         {
             endpoint += "/v1";
+        }
+        else if (uri.AbsolutePath.EndsWith(operation, StringComparison.OrdinalIgnoreCase)
+            && endpoint.EndsWith(operation, StringComparison.OrdinalIgnoreCase))
+        {
+            endpoint = endpoint[..^operation.Length];
+        }
+        else if (uri.AbsolutePath.EndsWith("/responses", StringComparison.OrdinalIgnoreCase)
+            || uri.AbsolutePath.EndsWith("/chat/completions", StringComparison.OrdinalIgnoreCase))
+        {
+            throw Error(AppLangResourceKind.FreeHandInvalidEndpoint);
         }
 
         var name = string.IsNullOrWhiteSpace(provider.Name) ? provider.Id : provider.Name;

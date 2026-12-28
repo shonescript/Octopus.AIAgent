@@ -161,6 +161,17 @@ public sealed partial class FreeHandLoopTests
     }
 
     [Fact]
+    public async Task ResponsesFailureEventCannotReleaseToolsEvenWithACompletedPayload()
+    {
+        var reply = ResponseCall("first", "pwd").Replace("event: response.completed", "event: response.failed", StringComparison.Ordinal);
+        await using var server = new LocalSseFixture(reply) { RequestPath = "/v1/responses" };
+        await Assert.ThrowsAsync<InvalidDataException>(() =>
+            _loop.RunAsync(server.Endpoint, null, ResponsesTurn, _host, TestContext.Current.CancellationToken));
+        Assert.Empty(_host.Requests);
+        Assert.Single(server.Requests);
+    }
+
+    [Fact]
     public async Task ResponsesCanBeCancelledAfterTheFirstDelta()
     {
         using var stop = CancellationTokenSource.CreateLinkedTokenSource(TestContext.Current.CancellationToken);

@@ -249,6 +249,10 @@
                                      @onclick="@(_ => ToggleShellExpanded(capturedShell.Id))">
                                     <div style="display: flex; flex-direction: row; align-items: center; gap: 6px; flex: 1; min-width: 0;">
                                         <Icon Document="@ArcIcons.Terminal" Size="12px" />
+                                        @if (capturedShell.IsFreeHandJob)
+                                        {
+                                            <text class="aw-subagent-meta">@(capturedShell.Id[..8])</text>
+                                        }
                                         <text style="font-family: var(--arc-font-mono); font-size: 11px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; flex: 1; min-width: 0;">@capturedShell.Command</text>
                                         @if (capturedShell.HasPort)
                                         {
@@ -270,7 +274,16 @@
                                                         Size="ControlSize.Small"
                                                         OnCopy="@(text => OnCopyDetail?.Invoke(text))" />
                                         }
-                                        @if (OnDismissShell is not null)
+                                        @if (capturedShell.CanStop && OnStopShell is not null)
+                                        {
+                                            <div class="aw-activity-chip danger"
+                                                 data-slot="activity-shell-stop"
+                                                 data-shell-id="@capturedShell.Id"
+                                                 @onclick="@(ev => { ev.StopPropagation(); OnStopShell?.Invoke(capturedShell.Id); })">
+                                                <text>@AppLangResources.Get(AppLangResourceKind.AgentGuiBgBashStop)</text>
+                                            </div>
+                                        }
+                                        else if (!capturedShell.CanStop && OnDismissShell is not null)
                                         {
                                             <ArcButton Variant="ButtonVariant.Ghost"
                                                        Size="ControlSize.Small"
@@ -360,6 +373,8 @@
 
     public Action<AwSubagentActivityItem>? OnStopSubagent { get; set; }
 
+    public Action<string>? OnStopShell { get; set; }
+
     public Action<string>? OnDismissShell { get; set; }
 
     public Action<string>? OnFocusCollab { get; set; }
@@ -408,6 +423,7 @@
         && (OnFocusTaskOwner is not null) == (next.OnFocusTaskOwner is not null)
         && (OnSelectSubagent is not null) == (next.OnSelectSubagent is not null)
         && (OnStopSubagent is not null) == (next.OnStopSubagent is not null)
+        && (OnStopShell is not null) == (next.OnStopShell is not null)
         && (OnDismissShell is not null) == (next.OnDismissShell is not null)
         && (OnFocusCollab is not null) == (next.OnFocusCollab is not null);
 
@@ -423,6 +439,7 @@
         OnFocusTaskOwner = next.OnFocusTaskOwner;
         OnSelectSubagent = next.OnSelectSubagent;
         OnStopSubagent = next.OnStopSubagent;
+        OnStopShell = next.OnStopShell;
         OnDismissShell = next.OnDismissShell;
         OnFocusCollab = next.OnFocusCollab;
         if (IsMounted)

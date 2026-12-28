@@ -71,6 +71,11 @@ internal sealed class ChatStreamPolicy(FreeHandProtocol protocol, IReadOnlyDicti
     {
         await foreach (var item in SseParser.Create(stream).EnumerateAsync(cancellationToken).ConfigureAwait(false))
         {
+            // A terminal-looking payload must never override an explicit SSE failure.
+            if (item.EventType is "error" or "response.failed" or "response.incomplete" or "response.cancelled")
+            {
+                throw new InvalidDataException("Model service returned an error event.");
+            }
             if (protocol == FreeHandProtocol.ChatCompletions && item.Data == "[DONE]")
             {
                 yield return item;
@@ -78,7 +83,7 @@ internal sealed class ChatStreamPolicy(FreeHandProtocol protocol, IReadOnlyDicti
             }
 
             using var payload = JsonDocument.Parse(item.Data);
-            if (item.EventType == "error" || payload.RootElement.ValueKind != JsonValueKind.Object ||
+            if (payload.RootElement.ValueKind != JsonValueKind.Object ||
                 (payload.RootElement.TryGetProperty("error", out var error) && error.ValueKind != JsonValueKind.Null))
             {
                 throw new InvalidDataException("Model service returned an error event.");

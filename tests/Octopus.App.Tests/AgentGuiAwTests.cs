@@ -745,6 +745,35 @@ public sealed class AgentGuiAwTests
     }
 
     [Fact]
+    public void ActivityTray_stops_only_the_clicked_FreeHand_job_and_keeps_its_row_until_it_exits()
+    {
+        using var app = AwTestApp.Fresh();
+        var tray = new AwActivityTrayState { IsExpanded = true };
+        var id = Guid.NewGuid().ToString("N");
+        var shell = new AwBackgroundShellItem(id, "watch", "Running", IsRunning: true) { IsFreeHandJob = true };
+        tray.BackgroundShells.Add(shell);
+        string? stopped = null;
+        var view = new AwActivityTrayView
+        {
+            State = tray,
+            OnDismissShell = job => tray.DismissBackgroundShell(job),
+            OnStopShell = job => stopped = job,
+        };
+        using var mounted = app.MountNode(view, new Size(760, 240));
+        app.PumpFrames(2);
+        var stop = FindBySlot(mounted.Root.RootElement, "activity-shell-stop");
+        Assert.NotNull(stop);
+        ClickElement(mounted, stop);
+        Assert.Equal(id, stopped);
+        Assert.True(Assert.Single(tray.BackgroundShells).IsRunning);
+        tray.BackgroundShells[0] = shell with { IsRunning = false, Status = "stopped", StatusText = "Stopped" };
+        tray.NotifyDerivedChanged();
+        app.PumpFrames(2);
+        Assert.Null(FindBySlot(mounted.Root.RootElement, "activity-shell-stop"));
+        Assert.True(tray.DismissBackgroundShell(id));
+    }
+
+    [Fact]
     public void ActivityTray_renders_subagent_stop_and_expandable_shell_logs()
     {
         using var session = AwTestApp.Fresh();

@@ -269,6 +269,31 @@ public sealed record AwBackgroundShellItem(
     string Status = "",
     int? ExitCode = null)
 {
+    public bool IsFreeHandJob { get; init; }
+
+    internal AppLangResourceKind? StatusDetail { get; init; }
+
+    // Restoring a FreeHand session can run before the desktop has applied the saved UI language.
+    public string StatusText
+    {
+        get => IsFreeHandJob ? FormatStatus(Status, ExitCode, StatusDetail) : field;
+        init;
+    } = StatusText;
+
+    internal static string FormatStatus(string status, int? exitCode, AppLangResourceKind? detail = null) => detail is { } key
+        ? AppLangResources.Get(key)
+        : status switch
+        {
+            "running" => AppLangResources.Get(AppLangResourceKind.AgentGuiBgBashRunning),
+            "failed" => AppLangResources.Format(AppLangResourceKind.AgentGuiBgBashFailed, exitCode ?? 1),
+            "stopped" => AppLangResources.Get(AppLangResourceKind.AgentGuiBgBashStopped),
+            "ended" => AppLangResources.Get(AppLangResourceKind.AgentGuiBgBashTurnEnded),
+            "session_ended" => AppLangResources.Get(AppLangResourceKind.AgentGuiBgBashSessionEnded),
+            _ => AppLangResources.Format(AppLangResourceKind.AgentGuiBgBashExited, exitCode ?? 0),
+        };
+
+    public bool CanStop => IsFreeHandJob && IsRunning;
+
     public bool HasLogs => Logs is { Count: > 0 };
 
     public bool HasPort => Port is > 0;
@@ -650,7 +675,7 @@ public sealed partial class AwActivityTrayState : ObservableObject
             string.Equals(x.Id, id, StringComparison.Ordinal)
             || (!string.IsNullOrWhiteSpace(x.TaskId) && string.Equals(x.TaskId, id, StringComparison.Ordinal))
             || (!string.IsNullOrWhiteSpace(x.ToolCallId) && string.Equals(x.ToolCallId, id, StringComparison.Ordinal)));
-        if (existing is null)
+        if (existing is null || existing.CanStop)
         {
             return false;
         }

@@ -596,10 +596,7 @@ public sealed class AwProjectDockController : IDisposable
             _forcedRemoveClose.Add(itemId);
         }
 
-        if (!hideOnly)
-        {
-            _awaitingCloseReleases.Add(itemId);
-        }
+        _awaitingCloseReleases.Add(itemId);
 
         Task? releaseTask = null;
         var previousClosingGroup = _closingActivePaneGroup;
@@ -1024,8 +1021,8 @@ public sealed class AwProjectDockController : IDisposable
     }
 
     /// <summary>
-    /// An agent or terminal tab only hides on top-tab close: its session stays in the project sidebar
-    /// and keeps running in the background while its UI view is detached to reduce memory usage.
+    /// An agent or terminal stays in the project sidebar on top-tab close. Most keep running
+    /// while their view is detached. Session owners can opt to release and reopen from disk.
     /// Permanently ending the session is triggered from the sidebar close action (or a forced remove).
     /// </summary>
     private bool HidesOnClose(string itemId) =>
@@ -1097,7 +1094,11 @@ public sealed class AwProjectDockController : IDisposable
 
         if (!forceRemove && HidesOnClose(id))
         {
-            if (!wasDetachedWindow)
+            if (!wasDetachedWindow && _registry.Find(id)?.ReleaseOnTabClose == true)
+            {
+                ReleaseClosedTab(id);
+            }
+            else if (!wasDetachedWindow)
             {
                 _registry.Detach(id);
             }
@@ -1127,11 +1128,7 @@ public sealed class AwProjectDockController : IDisposable
             return;
         }
 
-        var releaseTask = _registry.ReleaseAsync(id);
-        if (!releaseTask.IsCompleted && _awaitingCloseReleases.Contains(id))
-        {
-            _pendingCloseReleases[id] = releaseTask;
-        }
+        ReleaseClosedTab(id);
 
         if (_projects is not null && _projects.FindItem(id) is not null)
         {
@@ -1147,6 +1144,15 @@ public sealed class AwProjectDockController : IDisposable
         SyncAllGroupsWarmVisibility();
         RequestPersistLayout();
         RequestChanged();
+    }
+
+    private void ReleaseClosedTab(string id)
+    {
+        var releaseTask = _registry.ReleaseAsync(id);
+        if (!releaseTask.IsCompletedSuccessfully && _awaitingCloseReleases.Contains(id))
+        {
+            _pendingCloseReleases[id] = releaseTask;
+        }
     }
 
     private void OnWorkspaceChanged(object? sender, DockLayoutChangedEventArgs e)

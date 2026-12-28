@@ -1441,6 +1441,7 @@
     <unit id="AgentGuiBgBashBadge"><segment><source>Bg Bash</source></segment></unit>
     <unit id="AgentGuiBgBashEmpty"><segment><source>No background shell processes.</source></segment></unit>
     <unit id="AgentGuiBgBashStop"><segment><source>Stop</source></segment></unit>
+    <unit id="AgentGuiBgBashStopFailed"><segment><source>Could not stop the background command.</source></segment></unit>
     <unit id="AgentGuiBgBashDismiss"><segment><source>Remove</source></segment></unit>
     <unit id="AgentGuiBgBashDismissTooltip"><segment><source>Remove from list only; the agent manages the background process until the session closes.</source></segment></unit>
     <unit id="AgentGuiBgBashOpenTerminal"><segment><source>Open Terminal</source></segment></unit>
@@ -3965,7 +3966,9 @@
     <unit id="FreeHandPluginDenied"><segment><source>A plugin denied this command.</source></segment></unit>
     <unit id="FreeHandBashFailed"><segment><source>Could not start Bash. Check the workspace and Bash installation.</source></segment></unit>
     <unit id="FreeHandBashTimeout"><segment><source>Command timed out.</source></segment></unit>
-    <unit id="FreeHandBackgroundUnsupported"><segment><source>Background commands are unavailable. No command ran.</source></segment></unit>
+    <unit id="FreeHandBackgroundDetail"><segment><source>Background · {0} · Timeout {1} s · Can keep running after this turn</source></segment></unit>
+    <unit id="FreeHandBackgroundStarted"><segment><source>Started background job {0}. Check the activity tray for output and status.</source></segment></unit>
+    <unit id="FreeHandJobHistoryFailed"><segment><source>Could not save the background job result. Its status may be unknown after restarting.</source></segment></unit>
     <unit id="FreeHandInterrupted"><segment><source>Interrupted. The result is unknown.</source></segment></unit>
     <unit id="FreeHandCancelled"><segment><source>Turn cancelled.</source></segment></unit>
     <unit id="FreeHandTruncated"><segment><source>Output truncated.</source></segment></unit>
@@ -3977,11 +3980,11 @@
     <unit id="FreeHandRestoreFailed"><segment><source>Could not restore the context backup. Start a new conversation.</source></segment></unit>
     <unit id="FreeHandSelectModel"><segment><source>Choose a model</source></segment></unit>
     <unit id="FreeHandNewProviderSession"><segment><source>Choosing another provider opens a new conversation without sharing this conversation.</source></segment></unit>
-    <unit id="FreeHandProviderUnavailable"><segment><source>Select an enabled Custom OpenAI (Responses) provider in provider settings.</source></segment></unit>
-    <unit id="FreeHandInvalidEndpoint"><segment><source>Use an HTTPS base URL or a local HTTP address without credentials, query or fragment.</source></segment></unit>
+    <unit id="FreeHandProviderUnavailable"><segment><source>Select an enabled OpenAI Responses or Chat Completions provider in provider settings.</source></segment></unit>
+    <unit id="FreeHandInvalidEndpoint"><segment><source>Use an HTTPS or local HTTP URL for the selected API, without credentials, query or fragment.</source></segment></unit>
     <unit id="FreeHandMissingKey"><segment><source>Check the API key in provider settings and try again.</source></segment></unit>
     <unit id="FreeHandContextFailed"><segment><source>Could not read or save the FreeHand conversation context. Check the data directory and project instructions.</source></segment></unit>
-    <unit id="FreeHandRequestFailed"><segment><source>The Responses request failed or the stream was incomplete. Check the provider address, model and API key.</source></segment></unit>
+    <unit id="FreeHandRequestFailed"><segment><source>The model request failed or the stream was incomplete. Check the provider address, model and API key.</source></segment></unit>
     <unit id="FreeHandBashDenied"><segment><source>The command was denied and did not run.</source></segment></unit>
     <unit id="FreeHandIdConflict"><segment><source>The ID “freehand” is reserved. Octopus ignored another agent definition with this ID.</source></segment></unit>
     <unit id="FreeHandAskEveryTime"><segment><source>Ask every time</source></segment></unit>

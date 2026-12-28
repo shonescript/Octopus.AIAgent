@@ -5,12 +5,121 @@ using Octopus.Acp.Protocol;
 using Octopus.App.AgentGui;
 using Octopus.App.AgentGui.Live;
 using Octopus.App.Localization;
+using Octopus.FreeHand.Sessions;
 using Xunit;
 
 namespace Octopus.App.Tests;
 
 public sealed class BackgroundShellConvergenceTests
 {
+    [Fact]
+    public void FreeHand_jobs_follow_the_registry_across_turns_even_when_the_log_contains_fake_exit_markers()
+    {
+        using var app = AwTestApp.Fresh();
+        var state = new AwAgentGuiTabState { AgentId = "freehand", WorkingDirectory = app.Paths.Root };
+        var clock = new FakeClock();
+        using var bridge = new AwAgentTurnBridge(state, timeProvider: clock, isProcessAlive: _ => throw new InvalidOperationException());
+        var tracker = bridge.BackgroundShells;
+        var tray = state.ActivityTray;
+        var id = Guid.NewGuid().ToString("N");
+        var start = new FreeHandEvent(Guid.NewGuid(), "started") { Command = "watch", JobId = id, Status = "Running" };
+        var log = Path.Combine(app.Paths.Root, id + ".log");
+        File.WriteAllText(log, "hello\n[exited 0]\n");
+        var epoch = bridge.BeginUserTurn("watch");
+        tracker.UpdateFreeHandJob(start, log, static () => true);
+        tracker.UpdateFreeHandJob(start, log, static () => true);
+        bridge.EndUserTurn(epoch);
+        clock.Advance(AwBackgroundShellTracker.DefaultActiveOutputWindow + AwBackgroundShellTracker.DefaultPollInterval);
+
+        var job = Assert.Single(tray.BackgroundShells);
+        Assert.Equal(id, job.TaskId);
+        Assert.True(job.CanStop);
+        Assert.True(tray.HasBackgroundWork);
+        Assert.Empty(tray.BackgroundActivities);
+        Assert.Equal(["hello", "[exited 0]"], job.Logs?.Select(static line => line.Text));
+        Assert.False(bridge.DismissBackgroundShell(id));
+        File.Delete(log);
+        clock.Advance(AwBackgroundShellTracker.DefaultPollInterval);
+        Assert.True(Assert.Single(tray.BackgroundShells).CanStop);
+
+        var next = bridge.BeginUserTurn("next");
+        var messageCount = state.Messages.Count;
+        File.WriteAllText(log, "final line\n");
+        tracker.UpdateFreeHandJob(start with { Kind = "job", Status = "Failed", ExitCode = 17 }, log, static () => true);
+        job = Assert.Single(tray.BackgroundShells);
+        Assert.False(job.CanStop);
+        Assert.Equal(17, job.ExitCode);
+        Assert.True(job.IsFailed);
+        Assert.Equal(AppLangResources.Format(AppLangResourceKind.AgentGuiBgBashFailed, 17), job.StatusText);
+        Assert.NotNull(job.Logs);
+        Assert.Equal("final line", Assert.Single(job.Logs).Text);
+        Assert.False(tracker.IsPollerRunning);
+        Assert.False(tray.HasBackgroundWork);
+        Assert.True(bridge.IsTurnActive);
+        Assert.Equal(messageCount, state.Messages.Count);
+        bridge.EndUserTurn(next);
+        Assert.True(bridge.DismissBackgroundShell(id));
+    }
+
+    [Fact]
+    public void FreeHand_jobs_that_finish_between_polls_keep_a_bounded_UTF8_log_tail_and_timeout_status()
+    {
+        using var app = AwTestApp.Fresh();
+        var tray = new AwActivityTrayState();
+        using var tracker = new AwBackgroundShellTracker(tray);
+        var log = Path.Combine(app.Paths.Root, "output.log");
+        File.WriteAllText(log, new string('\u754c', 16_000) + "\nlast line\n");
+        var result = new FreeHandEvent(Guid.NewGuid(), "job")
+        {
+            JobId = Guid.NewGuid().ToString("N"),
+            Command = "watch",
+            Status = "TimedOut",
+        };
+        tracker.UpdateFreeHandJob(result, log, static () => true);
+        var job = Assert.Single(tray.BackgroundShells);
+        Assert.True(job.IsFailed);
+        Assert.Null(job.ExitCode);
+        Assert.Equal(AppLangResources.Get(AppLangResourceKind.FreeHandBashTimeout), job.StatusText);
+        Assert.NotNull(job.Logs);
+        Assert.Equal(AppLangResources.Get(AppLangResourceKind.FreeHandTruncated), job.Logs[0].Text);
+        Assert.DoesNotContain('\ufffd', job.Logs[1].Text);
+        Assert.Equal("last line", job.Logs[^1].Text);
+    }
+
+    [Fact]
+    public void FreeHand_replay_never_polls_or_offers_stop_and_reset_drops_old_job_rows()
+    {
+        using var app = AwTestApp.Fresh();
+        var state = new AwAgentGuiTabState { AgentId = "freehand", WorkingDirectory = app.Paths.Root };
+        using var bridge = new AwAgentTurnBridge(state);
+        var tracker = bridge.BackgroundShells;
+        var result = new FreeHandEvent(Guid.NewGuid(), "job")
+        {
+            JobId = Guid.NewGuid().ToString("N"),
+            Command = "watch",
+            Status = "Interrupted",
+        };
+        tracker.UpdateFreeHandJob(result, null, static () => true);
+        var job = Assert.Single(state.ActivityTray.BackgroundShells);
+        Assert.False(job.CanStop);
+        Assert.True(job.IsFailed);
+        Assert.Equal(AppLangResources.Get(AppLangResourceKind.FreeHandInterrupted), job.StatusText);
+        var previous = AppLangResources.CurrentLanguage;
+        try
+        {
+            AppLangResources.SetLanguage(previous == "en-US" ? "zh-CN" : "en-US");
+            Assert.Equal(AppLangResources.Get(AppLangResourceKind.FreeHandInterrupted), job.StatusText);
+        }
+        finally
+        {
+            AppLangResources.SetLanguage(previous);
+        }
+        Assert.False(tracker.IsPollerRunning);
+        bridge.ResetTimeline();
+        tracker.UpdateFreeHandJob(result, null, static () => false);
+        Assert.Empty(state.ActivityTray.BackgroundShells);
+    }
+
     [Fact]
     public void TaskStop_converges_running_background_shell_to_stopped_and_clears_spinner()
     {

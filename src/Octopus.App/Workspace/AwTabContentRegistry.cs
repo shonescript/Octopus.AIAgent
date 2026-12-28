@@ -24,6 +24,8 @@ public interface IAwTabContent
 
     bool IsHostVisible { get; }
 
+    bool ReleaseOnTabClose => false;
+
     void SetHostVisible(bool visible);
 
     void FocusContent();
@@ -86,6 +88,8 @@ public sealed class AwTabContentHandle : IAwTabContent
     public int FocusCount { get; private set; }
 
     public bool IsReleased { get; private set; }
+
+    public bool ReleaseOnTabClose { get; init; }
 
     public Func<Task<bool>>? HasUnsavedChangesCallback { get; set; }
 

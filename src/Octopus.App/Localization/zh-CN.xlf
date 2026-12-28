@@ -1442,6 +1442,7 @@
     <unit id="AgentGuiBgBashBadge"><segment><source>Bg Bash</source><target state="translated">后台终端</target></segment></unit>
     <unit id="AgentGuiBgBashEmpty"><segment><source>No background shell processes.</source><target state="translated">当前没有后台 Bash 进程。</target></segment></unit>
     <unit id="AgentGuiBgBashStop"><segment><source>Stop</source><target state="translated">终止</target></segment></unit>
+    <unit id="AgentGuiBgBashStopFailed"><segment><source>Could not stop the background command.</source><target state="translated">无法停止后台命令。</target></segment></unit>
     <unit id="AgentGuiBgBashDismiss"><segment><source>Remove</source><target state="translated">从列表移除</target></segment></unit>
     <unit id="AgentGuiBgBashDismissTooltip"><segment><source>Remove from list only; the agent manages the background process until the session closes.</source><target state="translated">仅从列表移除；后台进程由智能体托管，关闭会话时会自动清理。</target></segment></unit>
     <unit id="AgentGuiBgBashOpenTerminal"><segment><source>Open Terminal</source><target state="translated">打开终端</target></segment></unit>
@@ -3970,7 +3971,9 @@
     <unit id="FreeHandPluginDenied"><segment><source>A plugin denied this command.</source><target state="translated">插件已拒绝执行该命令。</target></segment></unit>
     <unit id="FreeHandBashFailed"><segment><source>Could not start Bash. Check the workspace and Bash installation.</source><target state="translated">无法启动 Bash，请检查工作区与 Bash 安装。</target></segment></unit>
     <unit id="FreeHandBashTimeout"><segment><source>Command timed out.</source><target state="translated">命令执行超时。</target></segment></unit>
-    <unit id="FreeHandBackgroundUnsupported"><segment><source>Background commands are unavailable. No command ran.</source><target state="translated">暂不支持后台命令，本次未执行。</target></segment></unit>
+    <unit id="FreeHandBackgroundDetail"><segment><source>Background · {0} · Timeout {1} s · Can keep running after this turn</source><target state="translated">后台执行 · {0} · 超时 {1} 秒 · 本回合结束后仍可继续运行</target></segment></unit>
+    <unit id="FreeHandBackgroundStarted"><segment><source>Started background job {0}. Check the activity tray for output and status.</source><target state="translated">已启动后台任务 {0}。可在活动托盘查看输出和状态。</target></segment></unit>
+    <unit id="FreeHandJobHistoryFailed"><segment><source>Could not save the background job result. Its status may be unknown after restarting.</source><target state="translated">后台任务结果保存失败，重启后可能无法显示最终状态。</target></segment></unit>
     <unit id="FreeHandInterrupted"><segment><source>Interrupted. The result is unknown.</source><target state="translated">已中断，结果未知。</target></segment></unit>
     <unit id="FreeHandCancelled"><segment><source>Turn cancelled.</source><target state="translated">回合已取消。</target></segment></unit>
     <unit id="FreeHandTruncated"><segment><source>Output truncated.</source><target state="translated">输出已截断。</target></segment></unit>
@@ -3982,11 +3985,11 @@
     <unit id="FreeHandRestoreFailed"><segment><source>Could not restore the context backup. Start a new conversation.</source><target state="translated">无法恢复上下文备份，请新建对话。</target></segment></unit>
     <unit id="FreeHandSelectModel"><segment><source>Choose a model</source><target state="translated">选择模型</target></segment></unit>
     <unit id="FreeHandNewProviderSession"><segment><source>Choosing another provider opens a new conversation without sharing this conversation.</source><target state="translated">切换供应商会打开新对话，当前对话不会发送给新供应商。</target></segment></unit>
-    <unit id="FreeHandProviderUnavailable"><segment><source>Select an enabled Custom OpenAI (Responses) provider in provider settings.</source><target state="translated">请在模型供应商设置中启用并选择「自定义 OpenAI (Responses)」。</target></segment></unit>
-    <unit id="FreeHandInvalidEndpoint"><segment><source>Use an HTTPS base URL or a local HTTP address without credentials, query or fragment.</source><target state="translated">请使用 HTTPS 地址或本机回环 HTTP 地址，不要在地址中包含凭据、查询参数或片段。</target></segment></unit>
+    <unit id="FreeHandProviderUnavailable"><segment><source>Select an enabled OpenAI Responses or Chat Completions provider in provider settings.</source><target state="translated">请在模型供应商设置中启用并选择支持 OpenAI Responses 或 Chat Completions 的供应商。</target></segment></unit>
+    <unit id="FreeHandInvalidEndpoint"><segment><source>Use an HTTPS or local HTTP URL for the selected API, without credentials, query or fragment.</source><target state="translated">请使用与所选协议匹配的 HTTPS 或本机回环 HTTP 地址，不要在地址中包含凭据、查询参数或片段。</target></segment></unit>
     <unit id="FreeHandMissingKey"><segment><source>Check the API key in provider settings and try again.</source><target state="translated">请检查模型供应商设置中的 API 密钥后重试。</target></segment></unit>
     <unit id="FreeHandContextFailed"><segment><source>Could not read or save the FreeHand conversation context. Check the data directory and project instructions.</source><target state="translated">无法读写 FreeHand 对话上下文，请检查数据目录和项目指引文件。</target></segment></unit>
-    <unit id="FreeHandRequestFailed"><segment><source>The Responses request failed or the stream was incomplete. Check the provider address, model and API key.</source><target state="translated">Responses 请求失败或回复不完整，请检查供应商地址、模型和 API 密钥。</target></segment></unit>
+    <unit id="FreeHandRequestFailed"><segment><source>The model request failed or the stream was incomplete. Check the provider address, model and API key.</source><target state="translated">模型请求失败或回复不完整，请检查供应商地址、模型和 API 密钥。</target></segment></unit>
     <unit id="FreeHandBashDenied"><segment><source>The command was denied and did not run.</source><target state="translated">命令已被拒绝，未执行。</target></segment></unit>
     <unit id="FreeHandIdConflict"><segment><source>The ID “freehand” is reserved. Octopus ignored another agent definition with this ID.</source><target state="translated">“freehand” 是保留 ID，已忽略同名的其他智能体定义。</target></segment></unit>
     <unit id="FreeHandAskEveryTime"><segment><source>Ask every time</source><target state="translated">每次询问</target></segment></unit>

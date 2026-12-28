@@ -6,6 +6,7 @@ using System.Text.Json;
 using System.Text.RegularExpressions;
 using Octopus.Acp.Protocol;
 using Octopus.App.Localization;
+using Octopus.FreeHand.Sessions;
 
 namespace Octopus.App.AgentGui.Live;
 
@@ -34,6 +35,10 @@ internal sealed partial class AwBackgroundShellTracker : IDisposable
     private sealed class TrackedShell
     {
         public required string Id { get; init; }
+
+        public bool IsFreeHandJob { get; init; }
+
+        public AppLangResourceKind? StatusDetail { get; set; }
 
         public string? ToolCallId { get; set; }
 
@@ -77,7 +82,7 @@ internal sealed partial class AwBackgroundShellTracker : IDisposable
         string? OutputFilePath,
         long OutputFileOffset,
         int? Pid,
-        DateTimeOffset LastOutputActivityUtc);
+        bool IsFreeHandJob);
 
     private readonly record struct PollOutcome(
         string Id,
@@ -129,6 +134,88 @@ internal sealed partial class AwBackgroundShellTracker : IDisposable
                 return _pollTimer is not null;
             }
         }
+    }
+
+    // The session owns the process. Its log may contain arbitrary text, including strings the ACP
+    // tracker normally interprets as exit markers. Only registry events can end these jobs.
+    internal void UpdateFreeHandJob(FreeHandEvent item, string? path, Func<bool> isCurrent)
+    {
+        if (_disposed || item.JobId is not { } id || !Guid.TryParseExact(id, "N", out _)) return;
+        var running = item.Status == "Running";
+        // A short-lived process may finish between polls. Snapshot its final tail off the dispatcher.
+        var tail = !running && path is not null ? ReadOutputFileTail(path, 0, localJob: true) : default;
+
+        void ApplyOnUi()
+        {
+            if (_disposed || !isCurrent()) return;
+            TrackedShell shell;
+            lock (_gate)
+            {
+                var existing = _shells.FirstOrDefault(s => s.IsFreeHandJob && s.Id == id);
+                if (existing is null)
+                {
+                    shell = new() { Id = id, TaskId = id, Command = item.Command ?? "Bash", IsFreeHandJob = true };
+                    _shells.Insert(0, shell);
+                }
+                else
+                {
+                    if (running) return;
+                    shell = existing;
+                }
+
+                shell.Status = item.Status switch
+                {
+                    "Running" => "running",
+                    "Stopped" => "stopped",
+                    "Completed" => "completed",
+                    _ => "failed",
+                };
+                shell.StatusDetail = item.Status switch
+                {
+                    "TimedOut" => AppLangResourceKind.FreeHandBashTimeout,
+                    "Interrupted" => AppLangResourceKind.FreeHandInterrupted,
+                    "Failed" when item.ExitCode is null => AppLangResourceKind.AgentGuiToolFailed,
+                    _ => null,
+                };
+                shell.ExitCode = item.ExitCode;
+                shell.OutputFilePath = path;
+                if (!running)
+                {
+                    shell.UnreadCount = 0;
+                    var clipped = item.Truncated == true || tail.NewOffset > MaxReadBytesPerPoll;
+                    if (tail.Chunk is not null)
+                    {
+                        shell.Logs.Clear();
+                        clipped |= AppendLogChunkLocked(shell, tail.Chunk, isError: false) > MaxLogLines;
+                    }
+                    if (clipped)
+                    {
+                        if (shell.Logs.Count >= MaxLogLines) shell.Logs.RemoveAt(0);
+                        shell.Logs.Insert(0, new(AppLangResources.Get(AppLangResourceKind.FreeHandTruncated), Severity: "info"));
+                    }
+                }
+                UpdatePollerTimerLocked();
+            }
+            SyncShellToTrayOnUi(shell);
+            _tray.NotifyDerivedChanged();
+        }
+
+        if (_dispatchUi is null) ApplyOnUi();
+        else _dispatchUi(ApplyOnUi);
+    }
+
+    internal void ClearFreeHandJobs()
+    {
+        lock (_gate)
+        {
+            if (_shells.RemoveAll(static s => s.IsFreeHandJob) == 0) return;
+            UpdatePollerTimerLocked();
+        }
+        for (var i = _tray.BackgroundShells.Count - 1; i >= 0; i--)
+        {
+            if (_tray.BackgroundShells[i].IsFreeHandJob) _tray.BackgroundShells.RemoveAt(i);
+        }
+        _tray.NotifyDerivedChanged();
     }
 
     /// <summary>
@@ -236,7 +323,7 @@ internal sealed partial class AwBackgroundShellTracker : IDisposable
                 return;
             }
 
-            targets = SnapshotRunningTargetsLocked();
+            targets = SnapshotRunningTargetsLocked(includeLocalJobs: false);
         }
 
         var outcomes = targets is { Count: > 0 } ? ExecutePoll(targets) : null;
@@ -252,7 +339,7 @@ internal sealed partial class AwBackgroundShellTracker : IDisposable
         {
             foreach (var shell in _shells)
             {
-                if (!shell.IsRunning)
+                if (!shell.IsRunning || shell.IsFreeHandJob)
                 {
                     continue;
                 }
@@ -352,6 +439,7 @@ internal sealed partial class AwBackgroundShellTracker : IDisposable
                 || (!string.IsNullOrWhiteSpace(s.ToolCallId) && string.Equals(s.ToolCallId, id, StringComparison.Ordinal)));
             if (idx >= 0)
             {
+                if (_shells[idx] is { IsFreeHandJob: true, IsRunning: true }) return false;
                 _shells.RemoveAt(idx);
             }
 
@@ -829,19 +917,19 @@ internal sealed partial class AwBackgroundShellTracker : IDisposable
         }
     }
 
-    private List<PollTarget> SnapshotRunningTargetsLocked()
+    private List<PollTarget> SnapshotRunningTargetsLocked(bool includeLocalJobs = true)
     {
         List<PollTarget> targets = [];
         foreach (var shell in _shells)
         {
-            if (shell.NeedsPolling)
+            if (shell.NeedsPolling && (includeLocalJobs || !shell.IsFreeHandJob))
             {
                 targets.Add(new PollTarget(
                     shell.Id,
                     shell.OutputFilePath,
                     shell.OutputFileOffset,
                     shell.Pid,
-                    shell.LastOutputActivityUtc));
+                    shell.IsFreeHandJob));
             }
         }
 
@@ -921,7 +1009,8 @@ internal sealed partial class AwBackgroundShellTracker : IDisposable
             {
                 (chunk, newOffset, fileMissing, lastWriteUtc, outputHadBytes) = ReadOutputFileTail(
                     target.OutputFilePath,
-                    target.OutputFileOffset);
+                    target.OutputFileOffset,
+                    target.IsFreeHandJob);
             }
 
             bool? pidAlive = target.Pid is { } pid and > 0 ? _isProcessAlive(pid) : null;
@@ -948,6 +1037,17 @@ internal sealed partial class AwBackgroundShellTracker : IDisposable
                 var shell = _shells.FirstOrDefault(s => string.Equals(s.Id, outcome.Id, StringComparison.Ordinal));
                 if (shell is null || !shell.IsRunning)
                 {
+                    continue;
+                }
+
+                if (shell.IsFreeHandJob)
+                {
+                    if (outcome.NewChunk is not null && outcome.NewOffset > shell.OutputFileOffset)
+                    {
+                        shell.OutputFileOffset = outcome.NewOffset;
+                        AppendOutputLocked(shell, outcome.NewChunk, stderr: null, markUnread: true);
+                        changedShells.Add(shell);
+                    }
                     continue;
                 }
 
@@ -1074,7 +1174,7 @@ internal sealed partial class AwBackgroundShellTracker : IDisposable
     private static AwBackgroundShellItem BuildShellItemLocked(TrackedShell shell) => new(
         Id: shell.Id,
         Command: shell.Command,
-        StatusText: FormatStatusText(shell.Status, shell.ExitCode),
+        StatusText: shell.IsFreeHandJob ? "" : AwBackgroundShellItem.FormatStatus(shell.Status, shell.ExitCode),
         IsRunning: shell.IsRunning,
         IsFailed: shell.IsFailed,
         Logs: shell.Logs.Count > 0 ? shell.Logs.ToArray() : null,
@@ -1085,16 +1185,10 @@ internal sealed partial class AwBackgroundShellTracker : IDisposable
         OutputFilePath: shell.OutputFilePath,
         Pid: shell.Pid,
         Status: shell.Status,
-        ExitCode: shell.ExitCode);
-
-    private static string FormatStatusText(string status, int? exitCode) => status switch
+        ExitCode: shell.ExitCode)
     {
-        "running" => AppLangResources.Get(AppLangResourceKind.AgentGuiBgBashRunning),
-        "failed" => AppLangResources.Format(AppLangResourceKind.AgentGuiBgBashFailed, exitCode ?? 1),
-        "stopped" => AppLangResources.Get(AppLangResourceKind.AgentGuiBgBashStopped),
-        "ended" => AppLangResources.Get(AppLangResourceKind.AgentGuiBgBashTurnEnded),
-        "session_ended" => AppLangResources.Get(AppLangResourceKind.AgentGuiBgBashSessionEnded),
-        _ => AppLangResources.Format(AppLangResourceKind.AgentGuiBgBashExited, exitCode ?? 0),
+        IsFreeHandJob = shell.IsFreeHandJob,
+        StatusDetail = shell.StatusDetail,
     };
 
     private static void ApplyTerminationLocked(TrackedShell shell, TerminationKind kind, int? exitCode)
@@ -1202,11 +1296,13 @@ internal sealed partial class AwBackgroundShellTracker : IDisposable
 
     private static (string? Chunk, long NewOffset, bool FileMissing, DateTimeOffset? LastWriteUtc, bool HadBytes) ReadOutputFileTail(
         string path,
-        long currentOffset)
+        long currentOffset,
+        bool localJob)
     {
         try
         {
-            if (!File.Exists(path))
+            if (!File.Exists(path) || (localJob &&
+                (new FileInfo(path).LinkTarget is not null || Directory.GetParent(path)?.LinkTarget is not null)))
             {
                 return (null, currentOffset, FileMissing: true, LastWriteUtc: null, HadBytes: false);
             }
@@ -1220,7 +1316,7 @@ internal sealed partial class AwBackgroundShellTracker : IDisposable
                 readOffset = 0;
             }
 
-            if (readOffset == 0 && length > MaxReadBytesPerPoll)
+            if ((readOffset == 0 || localJob) && length - readOffset > MaxReadBytesPerPoll)
             {
                 readOffset = length - MaxReadBytesPerPoll;
             }
@@ -1250,7 +1346,13 @@ internal sealed partial class AwBackgroundShellTracker : IDisposable
                 return (null, readOffset, FileMissing: false, lastWriteUtc, HadBytes: false);
             }
 
-            var text = Encoding.UTF8.GetString(buffer, 0, totalRead);
+            var start = 0;
+            if (localJob && readOffset > currentOffset)
+            {
+                // The bounded tail can start in the middle of a UTF-8 character.
+                while (start < totalRead && (buffer[start] & 0xc0) == 0x80) start++;
+            }
+            var text = Encoding.UTF8.GetString(buffer, start, totalRead - start);
             return (text, readOffset + totalRead, FileMissing: false, lastWriteUtc, HadBytes: true);
         }
         catch (Exception ex) when (ex is FileNotFoundException or DirectoryNotFoundException)

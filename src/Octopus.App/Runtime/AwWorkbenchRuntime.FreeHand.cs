@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using AwAUI.UI;
 using Octopus.Agents;
 using Octopus.Agents.Engine;
@@ -14,6 +15,8 @@ namespace Octopus.App.Runtime;
 
 public sealed partial class AwWorkbenchRuntime
 {
+    private readonly ConcurrentDictionary<string, Task> _closingFreeHandTabs = new(StringComparer.Ordinal);
+
     internal FreeHandBackendResolver? FreeHandBackend { get; init; }
 
     internal IAgentCatalog ExternalAgentCatalog => (_agentCatalog as DesktopAgentCatalog)?.Inner ?? _agentCatalog;
@@ -223,8 +226,35 @@ public sealed partial class AwWorkbenchRuntime
         view.OnConfigureCustomAgents = null;
     }
 
-    private void PrepareFreeHandBackend(AwAcpSessionController controller)
+    private async Task ReleaseFreeHandTabAsync(AwAcpSessionController controller)
     {
+        // The sidebar can reopen a tab before its last job has drained. Keep earlier releases in the
+        // chain even if the user closes the new view again while it is still connecting.
+        var id = controller.ItemId;
+        var released = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var closing = _closingFreeHandTabs.AddOrUpdate(id, released.Task, (_, prior) => Task.WhenAll(prior, released.Task));
+        try
+        {
+            if (_agentSessions.TryRemove(new KeyValuePair<string, AwAcpSessionController>(id, controller)))
+            {
+                await controller.DisposeAsync().ConfigureAwait(false);
+            }
+        }
+        finally
+        {
+            released.TrySetResult();
+            await closing.ConfigureAwait(false);
+            _closingFreeHandTabs.TryRemove(new KeyValuePair<string, Task>(id, closing));
+        }
+    }
+
+    private async Task PrepareFreeHandBackendAsync(AwAcpSessionController controller, CancellationToken cancellationToken)
+    {
+        if (_closingFreeHandTabs.TryGetValue(controller.ItemId, out var closing))
+        {
+            await closing.WaitAsync(cancellationToken).ConfigureAwait(false);
+            ObjectDisposedException.ThrowIf(_disposed || controller.IsDisposed, controller);
+        }
         var resolver = FreeHandBackend ?? throw new InvalidOperationException(AppLangResources.Get(AppLangResourceKind.FreeHandDisabled));
         resolver.ValidateBinding(_projects, controller.FreeHand, controller.AgentId, controller.State.WorkingDirectory);
         controller.SetProviderLease(null);

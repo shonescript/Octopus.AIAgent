@@ -4,6 +4,26 @@ namespace Octopus.App.AgentGui.Live;
 
 public sealed partial class AwAcpSessionController
 {
+    internal async Task<bool> StopFreeHandJobAsync(string jobId)
+    {
+        if (_disposed || _transport is not AwAcpAgentTransport { FreeHandSession: { } session }) return false;
+        try
+        {
+            return await session.StopJobAsync(jobId).ConfigureAwait(false);
+        }
+        catch (Exception error) when (error is IOException or InvalidOperationException or UnauthorizedAccessException)
+        {
+            PostOnUi(() =>
+            {
+                if (!_disposed && (_transport as AwAcpAgentTransport)?.FreeHandSession == session)
+                {
+                    State.ErrorBanner = AppLangResources.Get(AppLangResourceKind.AgentGuiBgBashStopFailed);
+                }
+            });
+            return false;
+        }
+    }
+
     private void RestoreFreeHandBackup() => _ = RestoreFreeHandBackupAsync(_lifetimeCts.Token);
 
     internal async Task RestoreFreeHandBackupAsync(CancellationToken cancellationToken)

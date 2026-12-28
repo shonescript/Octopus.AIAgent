@@ -11,7 +11,7 @@ public sealed class FreeHandLoop(int maxRounds = 32) : IFreeHandLoop
 {
     // A declaration lets the model request a command without giving the SDK an executable delegate.
     private static readonly AIFunctionDeclaration Bash = AIFunctionFactory.CreateDeclaration(
-        "bash", "Request a foreground Bash command in the working directory. Describe it briefly in the user's language.",
+        "bash", "Request a Bash command in the working directory. Describe it briefly in the user's language.",
         JsonElement.Parse("""
             {
               "type": "object",
@@ -19,7 +19,7 @@ public sealed class FreeHandLoop(int maxRounds = 32) : IFreeHandLoop
                 "command": { "type": "string", "minLength": 1 },
                 "description": { "type": "string", "default": "" },
                 "timeout_s": { "type": "integer", "minimum": 1, "maximum": 86400, "default": 120 },
-                "background": { "type": "boolean", "default": false }
+                "background": { "type": "boolean", "default": false, "description": "Start a session job and return its ID without waiting." }
               },
               "required": ["command"],
               "additionalProperties": false
@@ -74,7 +74,10 @@ public sealed class FreeHandLoop(int maxRounds = 32) : IFreeHandLoop
                 {
                     var result = await host.InvokeBashAsync(request, cancellationToken).ConfigureAwait(false);
                     var text = $"{result.Status} exit={result.ExitCode} job={result.JobId} truncated={result.Truncated}\n{result.Output}";
-                    pairs.Add(new(request, text));
+                    var recorded = turn.SanitizeToolText is { } clean
+                        ? request with { Command = clean(request.Command), Description = clean(request.Description) }
+                        : request;
+                    pairs.Add(new(recorded, text));
                 }
                 finally
                 {
@@ -99,7 +102,9 @@ public sealed class FreeHandLoop(int maxRounds = 32) : IFreeHandLoop
         }
         else
         {
-            instructions += "Bash runs in the foreground as the current user with direct filesystem access. Do not request background jobs. "
+            instructions += "Bash runs as the current user with direct filesystem access, in the foreground by default. "
+                + "Use background=true for commands that should continue after your reply. BackgroundStarted confirms only launch. "
+                + "The user can see output and stop the job in the activity tray. Use foreground commands to edit model context. "
                 + "Each command is authorized separately. Check its result and do not retry a denied command.";
             if (turn.ContextDirectory is { } directory)
             {

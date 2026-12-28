@@ -16,6 +16,7 @@ public sealed record FreeHandTurn(
     public bool RequireExistingContext { get; init; }
     public Action? OnAccepted { get; init; }
     public Action? OnInvalidContextEdit { get; init; }
+    public Func<string, string>? SanitizeToolText { get; init; }
     public bool SimulateBash { get; init; }
 }
 
@@ -29,6 +30,7 @@ public enum BashStatus
     Denied,
     TimedOut,
     BackgroundStarted,
+    Stopped,
 }
 
 public sealed record BashResult(BashStatus Status, int? ExitCode, string Output, bool Truncated, string? JobId = null);

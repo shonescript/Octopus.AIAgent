@@ -29,7 +29,7 @@ internal static class FreeHandDefinition
                 },
             },
         },
-        ProviderSupport = new() { Protocols = [ProviderProtocolNames.OpenAIResponses] },
+        ProviderSupport = new() { Protocols = [ProviderProtocolNames.OpenAIResponses, ProviderProtocolNames.OpenAIChat] },
         Acp = new()
         {
             Transport = "in-process",

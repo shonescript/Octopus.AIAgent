@@ -2,7 +2,6 @@ using Octopus.Acp.Process;
 using Octopus.App.AgentGui.Live;
 using Octopus.App.Localization;
 using Octopus.App.Services;
-using Octopus.Core.Agents;
 using Octopus.FreeHand;
 using Octopus.FreeHand.Sessions;
 using Octopus.FreeHand.Shell;
@@ -15,6 +14,7 @@ internal sealed record FreeHandBinding(string ProjectId, string? WorkspaceId, st
     internal string? BackendRef { get; init; }
     internal FreeHandApprovalBridge Approval { get; } = new();
     internal Action<bool>? BashAvailabilityChanged { get; set; }
+    internal Action<FreeHandEvent, string?>? JobChanged { get; set; }
     internal Action? ContextDamaged { get; set; }
     internal string? EndpointId { get; set; }
 }
@@ -52,11 +52,11 @@ internal sealed class FreeHandSessionFactory(
         FreeHandBackend ResolveModel(string? modelId)
         {
             resolver.ValidateBinding(projects, binding, agentId, directory);
-            var backend = resolver.Resolve(binding.BackendRef, modelId);
-            return backend.Protocol == ProviderProtocol.OpenAIResponses ? backend : throw InvalidBinding();
+            return resolver.Resolve(binding.BackendRef, modelId);
         }
 
         var backend = ResolveModel(request.InitialModelId);
+        if (binding.EndpointId is { } expected && expected != backend.EndpointId) throw InvalidBinding();
         string projectDirectory;
         try
         {

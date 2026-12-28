@@ -8550,7 +8550,7 @@ public sealed partial class AwWorkbenchRuntime : IDisposable
             item.Id,
             ProjectItemKind.Agent,
             view,
-            hasRunningChild: () => Task.FromResult(controller.IsBusy),
+            hasRunningChild: () => Task.FromResult(controller.IsBusy || (freeHand && state.ActivityTray.HasBackgroundWork)),
             onRelease: async () =>
             {
                 if (freeHand && FreeHandBackend is { } backend) backend.Changed -= OnFreeHandProvidersChanged;
@@ -8560,7 +8560,11 @@ public sealed partial class AwWorkbenchRuntime : IDisposable
                 _previewedBackendsByTab.TryRemove(item.Id, out _);
                 _modelDiscoveryVersions.TryRemove(item.Id, out _);
                 _mentionPickerAppliedVersions.TryRemove(item.Id, out _);
-                if (_agentSessions.TryRemove(item.Id, out var tracked))
+                if (freeHand)
+                {
+                    await ReleaseFreeHandTabAsync(controller).ConfigureAwait(false);
+                }
+                else if (_agentSessions.TryRemove(item.Id, out var tracked))
                 {
                     await tracked.DisposeAsync().ConfigureAwait(false);
                 }
@@ -8586,7 +8590,10 @@ public sealed partial class AwWorkbenchRuntime : IDisposable
                     }
                 }
             },
-            onFocus: () => state.Composer.RequestFocus());
+            onFocus: () => state.Composer.RequestFocus())
+        {
+            ReleaseOnTabClose = freeHand,
+        };
     }
 
     private IAwTabContent CreateHeadlessAttachedAgentTabContent(
@@ -10731,7 +10738,7 @@ public sealed partial class AwWorkbenchRuntime : IDisposable
 
         if (FreeHandDefinition.IsFreeHand(controller.AgentId))
         {
-            PrepareFreeHandBackend(controller);
+            await PrepareFreeHandBackendAsync(controller, cancellationToken).ConfigureAwait(false);
             return;
         }
 
@@ -20789,6 +20796,7 @@ public sealed partial class AwWorkbenchRuntime : IDisposable
             }
         }
 
+        asyncDisposals.AddRange(_closingFreeHandTabs.Values);
         if (asyncDisposals.Count > 0)
         {
             try

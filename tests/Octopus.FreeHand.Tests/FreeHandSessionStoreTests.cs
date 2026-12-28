@@ -190,6 +190,76 @@ public sealed class FreeHandSessionStoreTests : IDisposable
     }
 
     [Fact]
+    public async Task Creating_a_session_purges_expired_logs_only_for_closed_sessions()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var closed = await CreateAsync(ct);
+        await using var active = await OpenAsync(null, ct);
+        string OldLog(string directory)
+        {
+            var jobs = Directory.CreateDirectory(Path.Combine(directory, "jobs"));
+            var file = Path.Combine(jobs.FullName, Guid.NewGuid().ToString("N") + ".log");
+            File.WriteAllText(file, "old");
+            File.SetLastWriteTimeUtc(file, _clock.GetUtcNow().AddDays(-8).UtcDateTime);
+            return file;
+        }
+        var expired = OldLog(Path.Combine(_project, closed));
+        var live = OldLog(active.DirectoryPath);
+        _ = await CreateAsync(ct);
+        Assert.False(File.Exists(expired));
+        Assert.True(File.Exists(live));
+    }
+
+    [Fact]
+    public async Task ReopeningInterruptsOnlyMissingJobOutcomesEvenWhenTheLaunchingTurnCompleted()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var turn = Guid.NewGuid();
+        var id = await CreateAsync(ct);
+        var jobs = Enumerable.Range(0, 12).Select(i => new FreeHandEvent(turn, "tool")
+        {
+            CallId = $"call-{i}",
+            JobId = Guid.NewGuid().ToString("N"),
+            RequestId = Guid.NewGuid().ToString("N"),
+            Background = true,
+            Status = "BackgroundStarted",
+        }).ToArray();
+        await using (var lease = await OpenAsync(id, ct))
+        {
+            lease.BeginTurn(turn, "model", "start", []);
+            foreach (var job in jobs)
+            {
+                lease.Approval(job with { Kind = "started", Status = "Running" });
+                lease.History(job);
+            }
+            lease.EndTurn(turn, "Completed", null);
+            var next = Guid.NewGuid();
+            lease.BeginTurn(next, "model", "continue", []);
+            await Parallel.ForEachAsync(jobs.Skip(1), ct, (job, _) =>
+            {
+                lease.FinishJob(job with { Kind = "job", EventId = Guid.NewGuid(), Status = "Completed", ExitCode = 0 });
+                lease.History(new(next, "text") { Text = "progress" });
+                return ValueTask.CompletedTask;
+            });
+            lease.EndTurn(next, "Completed", null);
+        }
+        for (var i = 0; i < 2; i++)
+        {
+            await using var restored = await OpenAsync(id, ct);
+            var outcomes = restored.Replay.Where(static e => e.Kind == "job").ToArray();
+            Assert.Equal(jobs.Length, outcomes.Length);
+            Assert.Equal(jobs[0].JobId, Assert.Single(outcomes, e => e.Status == "Interrupted").JobId);
+            Assert.All(outcomes.Where(e => e.Status == "Completed"), e => Assert.Equal(0, e.ExitCode));
+            Assert.Equal(Enumerable.Range(1, restored.Replay.Count).Select(static n => (long)n), restored.Replay.Select(static e => e.Seq));
+            Assert.All(restored.Replay.Where(static e => e.Kind == "end"), item => Assert.Equal("Completed", item.Status));
+            var file = Path.Combine(restored.DirectoryPath, "approvals", "decisions.jsonl");
+            var lines = await File.ReadAllLinesAsync(file, ct);
+            Assert.Equal(jobs.Length * 2, lines.Length);
+            Assert.Equal(jobs[0].JobId, JsonElement.Parse(lines[^1]).GetProperty("jobId").GetString());
+        }
+    }
+
+    [Fact]
     public async Task HalfWrittenFinalRecordsAreReportedThenReplacedWhenAppending()
     {
         var token = TestContext.Current.CancellationToken;
