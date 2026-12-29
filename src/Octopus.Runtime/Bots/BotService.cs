@@ -255,6 +255,7 @@ public sealed class BotService : IBotService
             WorkingDirectory = NormalizeWorkingDirectory(request.WorkingDirectory),
             Group = NormalizeGroup(request.Group),
             Color = color,
+            Icon = string.IsNullOrWhiteSpace(request.Icon) ? null : request.Icon.Trim(),
             Image = string.IsNullOrWhiteSpace(request.Image) ? null : request.Image.Trim(),
             TemplateId = request.TemplateId,
             Soul = string.IsNullOrWhiteSpace(request.Soul) ? null : request.Soul.Trim(),
@@ -2746,6 +2747,7 @@ public sealed class BotService : IBotService
     {
         if (string.IsNullOrWhiteSpace(providerId)) return null;
         var trimmed = providerId.Trim();
+        if (AgentBackendRefs.IsPool(trimmed)) return AgentBackendRefs.PoolBackendRef;
         return trimmed.StartsWith(AgentBackendRefs.ProviderPrefix, StringComparison.OrdinalIgnoreCase)
             || trimmed.StartsWith(AgentBackendRefs.AccountPrefix, StringComparison.OrdinalIgnoreCase)
             || trimmed.StartsWith(AgentBackendRefs.TunnelPrefix, StringComparison.OrdinalIgnoreCase)

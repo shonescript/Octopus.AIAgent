@@ -61,23 +61,36 @@ public static class AgentsServiceCollectionExtensions
         services.AddSingleton<ISignalHub, SignalHub>();
         services.AddSingleton<ISignalAttachPlanner, SignalAttachPlanner>();
         services.AddSingleton<IMcpClient, McpJsonRpcClient>();
-        services.AddSingleton<McpConfigInjector>();
+        services.AddSingleton<McpConfigInjector>(sp =>
+        {
+            var materializer = sp.GetRequiredService<ProviderMaterializer>();
+            return new McpConfigInjector(CodexNativeConfigSync.NativeConfigPath(materializer.NativeHome));
+        });
         services.AddSingleton<Memory.IProjectMemoryService, Memory.ProjectMemoryService>();
         services.AddSingleton<IProbeRunner, ProbeRunner>();
         services.TryAddSingleton<IAccountStore, InMemoryAccountStore>();
         services.TryAddSingleton<IProviderStore, InMemoryProviderStore>();
         services.TryAddSingleton<ISecretStore, NoSecretStore>();
         services.AddSingleton<ProviderMaterializer>(sp => new ProviderMaterializer(sp.GetRequiredService<IAppPaths>()));
+        services.AddSingleton<CodexNativeConfigWatcher>(sp => new CodexNativeConfigWatcher(sp.GetRequiredService<ProviderMaterializer>()));
         services.AddSingleton<IModelProviderService>(sp => new ModelProviderService(
             sp.GetRequiredService<IProviderStore>(),
             sp.GetRequiredService<ISecretStore>(),
+            coworkFactory: () => sp.GetService<ICoWorkProviderBridge>(),
+            teamBridgeFactory: () => sp.GetService<ITeamProviderBridge>()));
+        services.AddSingleton<ILocalInferenceScanner, LocalInferenceScanner>();
+        services.AddSingleton<IProviderDiagnosticsService>(sp => new ProviderDiagnosticsService(
+            sp.GetRequiredService<IModelProviderService>(),
             coworkFactory: () => sp.GetService<ICoWorkProviderBridge>(),
             teamBridgeFactory: () => sp.GetService<ITeamProviderBridge>()));
         services.AddSingleton<IInlineAiClient>(sp => new InlineAiClient(
             sp.GetRequiredService<IModelProviderService>(),
             budgetGuard: sp.GetService<IUsageBudgetGuard>(),
             coworkFactory: () => sp.GetService<ICoWorkProviderBridge>()));
-        services.AddSingleton<ProviderGateway>();
+        services.AddSingleton<ProviderGateway>(sp => new ProviderGateway(
+            sp.GetRequiredService<IModelProviderService>(),
+            coworkFactory: () => sp.GetService<ICoWorkProviderBridge>(),
+            teamBridgeFactory: () => sp.GetService<ITeamProviderBridge>()));
         services.AddSingleton<AgentTakeoverService>();
         services.AddSingleton<IAgentBackendResolver>(sp => new AgentBackendResolver(
             sp.GetRequiredService<IModelProviderService>(),

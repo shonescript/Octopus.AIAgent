@@ -323,6 +323,50 @@ public sealed class FreeHandCatalogTests
     }
 
     [Theory]
+    [InlineData(InProcessAgent.FreeHandId)]
+    [InlineData(InProcessAgent.AiAgentId)]
+    public void In_process_picker_and_requests_use_the_same_enabled_provider_protocol(string agentId)
+    {
+        using var session = AwTestApp.Fresh();
+        using var desktop = new DesktopAgentCatalog(new AgentCatalog(session.Paths), enabled: true);
+        using var store = new JsonProviderStore(session.Paths);
+        using var providers = new ModelProviderService(store, new MemorySecretStore());
+        var resolver = new InProcessBackendResolver(desktop, providers);
+        var direct = CreateProvider(protocol: ProviderProtocol.Anthropic);
+        direct.Headers["shared"] = "provider";
+        direct.Headers["route"] = "default";
+        direct.Endpoints =
+        [
+            new() { Protocol = ProviderProtocol.Anthropic, BaseUrl = "https://other.invalid" },
+            new() { Protocol = ProviderProtocol.OpenAIChat, BaseUrl = "https://chat.invalid/v1/chat/completions", Headers = { ["route"] = "chat" } },
+            new() { Protocol = ProviderProtocol.OpenAIResponses, BaseUrl = "https://responses.invalid/v1", Enabled = false },
+        ];
+        direct.Models.Add(new() { Id = "responses-only", Protocols = [ProviderProtocol.OpenAIResponses] });
+        store.Update(doc => doc.Providers.Add(direct));
+
+        var policy = resolver.PolicyFor(agentId, null);
+        var provider = Assert.Single(resolver.ListProviders());
+        Assert.Equal("model", Assert.Single(policy.Models(provider)).Id);
+        Assert.False(InProcessBackendResolver.CanSelectModel(provider, "responses-only"));
+        Assert.Throws<InvalidOperationException>(() => resolver.Resolve("provider:direct", "responses-only", agentId, policy));
+        var chat = resolver.Resolve("provider:direct", "custom", agentId, policy);
+        Assert.Equal(ProviderProtocol.OpenAIChat, chat.Protocol);
+        Assert.Equal("https://chat.invalid/v1", chat.Endpoint);
+        Assert.Equal("provider", chat.Headers["shared"]);
+        Assert.Equal("chat", chat.Headers["route"]);
+
+        store.Update(doc => doc.Providers.Single().Endpoints[2].Enabled = true);
+        var responses = resolver.Resolve("provider:direct", "responses-only", agentId, policy);
+        Assert.Equal(ProviderProtocol.OpenAIResponses, responses.Protocol);
+        Assert.Equal("https://responses.invalid/v1", responses.Endpoint);
+        Assert.Equal("default", responses.Headers["route"]);
+
+        store.Update(doc => doc.Providers.Single().Endpoints.ForEach(ep => ep.Enabled = false));
+        Assert.Empty(resolver.ListProviders());
+        Assert.Throws<InvalidOperationException>(() => resolver.Resolve("provider:direct", "custom", agentId, policy));
+    }
+
+    [Theory]
     [InlineData(ProviderProtocol.OpenAIResponses)]
     [InlineData(ProviderProtocol.OpenAIChat)]
     public async Task Backend_revalidates_provider_and_model_and_requires_credentials_outside_loopback(ProviderProtocol protocol)
@@ -340,7 +384,7 @@ public sealed class FreeHandCatalogTests
         Assert.Equal("provider:other", InProcessBackendResolver.PreferredBackend(null, profile));
         Assert.Null(InProcessBackendResolver.PreferredModel("provider:direct", profile));
         Assert.Equal("other-model", InProcessBackendResolver.PreferredModel("provider:other", profile));
-        store.Update(doc => doc.Providers.Add(direct));
+        await providers.SaveAsync(direct, cancellationToken: token);
 
         var backend = resolver.Resolve("provider:direct", "model");
         Assert.Equal("http://127.0.0.1:9999/v1", backend.Endpoint);

@@ -272,14 +272,14 @@
             <div @key="@("composer-input-grow")"
                  class="aw-composer-input-grow"
                  data-slot="composer-input-scroll"
-                 style="@($"max-height: {(IsCompact ? 120 : AwComposerState.ComposerHeightForRows(AwComposerState.MaxComposerRows))}px;")">
+                 style="@($"max-height: {(IsCompact ? 120 : AwComposerState.ComposerHeightForRows(AwComposerState.MaxComposerRows, ChatFontSize))}px;")">
                 <NativeTextArea @key="@("composer-textarea")"
                                 Ref="@_composerInputRef"
                                 Value="@State.InputText"
                                 Disabled="@(!State.IsInputEnabled)"
                                 Placeholder="@State.EffectiveComposerPlaceholder"
                                 HighlightSpans="@BuildMentionHighlightSpans()"
-                                Style="@($"min-height: {(IsCompact ? 34 : AwComposerState.ComposerHeightForRows(State.ComposerRows))}px; width: 100%;")"
+                                Style="@($"min-height: {(IsCompact ? 34 : AwComposerState.ComposerHeightForRows(State.ComposerRows, ChatFontSize))}px; width: 100%;")"
                                 OnInput="HandleNativeInputChanged"
                                 OnSelectionChange="HandleComposerSelectionChanged"
                                 OnPaste="HandleComposerPaste" />
@@ -463,7 +463,7 @@
                                                 OnThinkingChanged="HandleThinkingChanged"
                                                 OnPermissionSelected="HandlePermissionSelected"
                                                 OnRefreshModels="@OnRefreshModels"
-                                                OnAddProviderRequested="@OnOpenSettings" />
+                                                OnAddProviderRequested="@(OnAddProviderRequested ?? OnOpenSettings)" />
                         </PopoverContent>
                     </Popover>
 
@@ -1230,6 +1230,8 @@
 
     public Action? OnOpenSettings { get; set; }
 
+    public Action? OnAddProviderRequested { get; set; }
+
     public Action? OnOpenSessionHistory { get; set; }
 
     public Action? OnRefreshModels { get; set; }
@@ -1377,7 +1379,8 @@
     private long _resizePointerId = -1;
     private double _resizeStartY;
     private int _resizeStartRows = AwComposerState.DefaultComposerRows;
-    private const double ResizePixelsPerRow = 20.0;
+
+    private double ResizePixelsPerRow => AwComposerState.ComposerResizePixelsForChatFontSize(ChatFontSize);
 
     private static bool IsZh => AppLangResources.CurrentLanguage.StartsWith("zh", StringComparison.OrdinalIgnoreCase);
 
@@ -1608,9 +1611,14 @@
         RestoreComposerFocus(nextCaret);
     }
 
+    private double? ChatFontSize => AwAgentChatTypographyRuntime.Current.FontSize;
+
+    private void HandleAgentChatTypographyChanged(object? sender, EventArgs e) => Invalidate();
+
     protected override void OnMount()
     {
         AwAgentGuiStyles.EnsureRegistered();
+        AwAgentChatTypographyRuntime.Changed += HandleAgentChatTypographyChanged;
         SyncStateSubscription();
         SyncPluginHostSubscription();
         TryFulfillPendingFocusRequest();
@@ -1618,6 +1626,7 @@
 
     protected override void OnUnmount()
     {
+        AwAgentChatTypographyRuntime.Changed -= HandleAgentChatTypographyChanged;
         CancelInFlightEnhancePrompt();
         CancelPluginContextQuery();
         BlurComposerIfFocused();
@@ -1641,6 +1650,7 @@
         OnConfigureCustomAgents = null;
         OnVoiceRecordingChanged = null;
         OnOpenSettings = null;
+        OnAddProviderRequested = null;
         OnOpenSessionHistory = null;
         OnRefreshModels = null;
         OnEngineTabSelected = null;
@@ -1695,6 +1705,7 @@
         OnConfigureCustomAgents = next.OnConfigureCustomAgents;
         OnVoiceRecordingChanged = next.OnVoiceRecordingChanged;
         OnOpenSettings = next.OnOpenSettings;
+        OnAddProviderRequested = next.OnAddProviderRequested;
         OnOpenSessionHistory = next.OnOpenSessionHistory;
         OnRefreshModels = next.OnRefreshModels;
         OnEngineTabSelected = next.OnEngineTabSelected;

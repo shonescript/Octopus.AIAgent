@@ -7,6 +7,8 @@ internal static class InProcessAgent
     internal const string FreeHandId = "freehand";
     internal const string AiAgentId = "aiagent";
 
+    internal static IReadOnlyList<string> PreferredProtocols { get; } = [ProviderProtocolNames.OpenAIResponses, ProviderProtocolNames.OpenAIChat];
+
     internal static bool IsBuiltIn(string? id) => IsFreeHand(id) || IsAiAgent(id);
 
     internal static bool IsAiAgent(string? id) =>
@@ -38,7 +40,7 @@ internal static class InProcessAgent
                 },
             },
         },
-        ProviderSupport = new() { Protocols = [ProviderProtocolNames.OpenAIResponses, ProviderProtocolNames.OpenAIChat] },
+        ProviderSupport = new() { Protocols = [.. PreferredProtocols] },
         Acp = new()
         {
             Transport = "in-process",

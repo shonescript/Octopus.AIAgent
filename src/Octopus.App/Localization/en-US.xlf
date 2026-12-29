@@ -567,6 +567,7 @@
     <unit id="UpdatePublished"><segment><source>released {0}</source></segment></unit>
     <unit id="UpdateNotes"><segment><source>Release notes</source></segment></unit>
     <unit id="UpdateNotesTitle"><segment><source>What's new in {0}</source></segment></unit>
+    <unit id="UpdateNotesHeading"><segment><source>What's new</source></segment></unit>
     <unit id="AgentWaitingToast"><segment><source>{0} is waiting for you</source></segment></unit>
     <unit id="AgentWaitingView"><segment><source>View</source></segment></unit>
     <unit id="ItemWaitingTip"><segment><source>Waiting for your reply</source></segment></unit>
@@ -743,6 +744,7 @@
     <unit id="SettingsModifiedAgent"><segment><source>Modified</source></segment></unit>
     <unit id="SettingsPluginAgent"><segment><source>From {0}</source></segment></unit>
     <unit id="IconCategoryLine"><segment><source>Line</source></segment></unit>
+    <unit id="IconCategoryBloub"><segment><source>Bloub</source></segment></unit>
     <unit id="IconCategoryFun"><segment><source>Fun</source></segment></unit>
     <unit id="IconCategoryNature"><segment><source>Nature</source></segment></unit>
     <unit id="IconCategoryLife"><segment><source>Life</source></segment></unit>
@@ -1828,6 +1830,13 @@
     <unit id="BotAvatarResetImage"><segment><source>Use icon instead</source></segment></unit>
     <unit id="BotDialogUploadAvatar"><segment><source>Upload image</source></segment></unit>
     <unit id="BotDialogRemoveAvatar"><segment><source>Remove image</source></segment></unit>
+    <unit id="BotAvatarShapeLabel"><segment><source>Shape</source></segment></unit>
+    <unit id="BotAvatarMaterialLabel"><segment><source>Material</source></segment></unit>
+    <unit id="BotAvatarExpressionLabel"><segment><source>Expression</source></segment></unit>
+    <unit id="BotAvatarColorLabel"><segment><source>Color</source></segment></unit>
+    <unit id="BotAvatarCustomColorPlaceholder"><segment><source>#RRGGBB</source></segment></unit>
+    <unit id="BotAvatarRandomize"><segment><source>Randomize</source></segment></unit>
+    <unit id="BotAvatarInteractiveHint"><segment><source>Click to react · Drag to comb plush</source></segment></unit>
     <unit id="BotConnectorTransportLabel"><segment><source>Transport</source></segment></unit>
     <unit id="BotConnectorTokenLabel"><segment><source>Bearer Token (optional)</source></segment></unit>
     <unit id="BotConnectorTokenPlaceholder"><segment><source>Saved securely in OS keychain</source></segment></unit>
@@ -2380,6 +2389,11 @@
     <unit id="SettingsUiFontSize"><segment><source>Interface font size</source></segment></unit>
     <unit id="SettingsUiFontSizeHint"><segment><source>Adjust the base interface font size (8–24). Reset to follow the active layout style and theme default.</source></segment></unit>
     <unit id="SettingsTypographyReset"><segment><source>Reset</source></segment></unit>
+    <unit id="SettingsChatFont"><segment><source>Chat font</source></segment></unit>
+    <unit id="SettingsChatFontHint"><segment><source>Font family for chat messages and the composer input. Interface, sidebar, terminal and code editor fonts stay independent.</source></segment></unit>
+    <unit id="SettingsChatFontDefault"><segment><source>Follow default</source></segment></unit>
+    <unit id="SettingsChatFontSize"><segment><source>Chat font size</source></segment></unit>
+    <unit id="SettingsChatFontSizeHint"><segment><source>Adjust the chat message and composer input font size (8–24). Reset to follow the default.</source></segment></unit>
     <unit id="BotWorkItemNewButton"><segment><source>New item</source></segment></unit>
     <unit id="BotWorkItemEdit"><segment><source>Edit</source></segment></unit>
     <unit id="BotWorkItemDelete"><segment><source>Delete</source></segment></unit>
@@ -2624,6 +2638,7 @@
     <unit id="TabStripNoMatchingTabs"><segment><source>No matching tabs</source></segment></unit>
     <unit id="OpenInNewWindow"><segment><source>Open in New Window</source></segment></unit>
     <unit id="FocusDetachedWindow"><segment><source>Focus Window</source></segment></unit>
+    <unit id="MoveBackToMainWindow"><segment><source>Move to Main Window</source></segment></unit>
     <unit id="DetachedWindowBadge"><segment><source>Window</source></segment></unit>
     <unit id="DetachedPlaceholderTitle"><segment><source>Open in a separate window</source></segment></unit>
     <unit id="DetachedPlaceholderDescription"><segment><source>This session is running in its own window. Close that window to bring it back here.</source></segment></unit>
@@ -3302,6 +3317,9 @@
     <unit id="CloudDesktopFloatingHint"><segment><source>Open in floating window</source></segment></unit>
     <unit id="CloudDesktopSyncClipboard"><segment><source>Send Clipboard</source></segment></unit>
     <unit id="CloudDesktopTrafficNotice"><segment><source>Remote desktop traffic counts toward your plan's cloud and relay traffic usage.</source></segment></unit>
+    <unit id="CloudDesktopReconnecting"><segment><source>Reconnecting remote desktop…</source></segment></unit>
+    <unit id="CloudDesktopConnectionLost"><segment><source>Remote desktop connection was interrupted. Click Connect Desktop to reconnect.</source></segment></unit>
+    <unit id="CloudDesktopStreamEnded"><segment><source>Remote desktop session ended on the cloud host. Click Connect Desktop to reconnect.</source></segment></unit>
     <unit id="SettingsAutoDisconnectIdleAgents"><segment><source>Auto-disconnect idle ACP sessions</source></segment></unit>
     <unit id="SettingsAutoDisconnectIdleAgentsHint"><segment><source>Disconnects inactive background ACP agent processes to free memory and handles without deleting session history. Reopening a tab or sending a message resumes automatically. Below one day, visible tabs and agents that started background commands or scheduled wakeups are kept for 7 days.</source></segment></unit>
     <unit id="SettingsIdleDisconnectDuration"><segment><source>Idle disconnect timeout</source></segment></unit>
@@ -4068,5 +4086,20 @@
     <unit id="FreeHandLocalOnly"><segment><source>Open this agent in a local project or worktree without a sandbox, using the desktop chat view.</source></segment></unit>
     <unit id="FreeHandTeamPolicy"><segment><source>The agent is unavailable because this project requires a team provider.</source></segment></unit>
     <unit id="FreeHandInvalidBinding"><segment><source>This tab no longer matches an available workspace. Open a new tab in the current workspace.</source></segment></unit>
+    <unit id="AgentGuiCodexCuaPipeChanged"><segment><source>Codex Computer Use (node_repl) pipe is unavailable or changed. Click Reconnect to reload the MCP child process without restarting Octopus.</source></segment></unit>
+    <unit id="AgentGuiSystemTriggerLookAround"><segment><source>Look-around</source></segment></unit>
+    <unit id="AgentGuiSystemTriggerMemoryMaintenance"><segment><source>Memory maintenance</source></segment></unit>
+    <unit id="AgentGuiSystemTriggerScheduled"><segment><source>Scheduled run</source></segment></unit>
+    <unit id="AgentGuiSystemTriggerScheduledNamed"><segment><source>Scheduled · {0}</source></segment></unit>
+    <unit id="AgentGuiSystemTriggerAutoCompact"><segment><source>Auto-compact context</source></segment></unit>
+    <unit id="AgentGuiSystemTriggerEscalationBadge"><segment><source>Needs attention</source></segment></unit>
+    <unit id="AgentGuiSystemTriggerWorkItemLabel"><segment><source>Work item</source></segment></unit>
+    <unit id="AgentGuiImpactedTrayTitle"><segment><source>Edited {0} files</source></segment></unit>
+    <unit id="AgentGuiImpactedTrayTitleSingular"><segment><source>Edited 1 file</source></segment></unit>
+    <unit id="AgentGuiImpactedTrayReview"><segment><source>Review</source></segment></unit>
+    <unit id="AgentGuiImpactedTrayShowMore"><segment><source>Show {0} more files</source></segment></unit>
+    <unit id="AgentGuiImpactedTrayShowMoreSingular"><segment><source>Show 1 more file</source></segment></unit>
+    <unit id="AgentGuiImpactedTrayShowLess"><segment><source>Show fewer files</source></segment></unit>
+    <unit id="AgentGuiImpactedTrayOpenDiffTooltip"><segment><source>Open diff on the right</source></segment></unit>
   </file>
 </xliff>

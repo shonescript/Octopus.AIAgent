@@ -1,14 +1,21 @@
 @using global::System.Collections.Concurrent
 @using global::System.Globalization
 @using global::Octopus.App.AgentGui
+@using global::Octopus.App.Appearance
 @using global::Octopus.App.Appearance.Overlays
 @using global::Octopus.App.Bots.Live
+@using global::Octopus.App.Common
 @using global::Octopus.App.Composition
 @using global::Octopus.App.Platform
+@using global::Octopus.App.Runtime
 @using global::Octopus.Core.Bots
 @using global::Octopus.Core.Settings
 @using global::Octopus.Plugins.Customizations
 @using global::Octopus.Storage
+@using global::StreamMark.AwAUI
+@using global::StreamMark.AwAUI.Extensions
+@using global::StreamMark.AwAUI.Rendering
+@using global::StreamMark.Core.Pacing
 
 @{
     var group = Group;
@@ -18,6 +25,10 @@
     var roomPage = liveGroup is not null && svc is not null
         ? svc.ReadRoom(liveGroup.Id, effectiveThreadId)
         : null;
+    if (roomPage is not null)
+    {
+        PruneStaleTurnStreams(roomPage);
+    }
     var isWorking = liveGroup is not null && svc is not null && svc.IsGroupWorking(liveGroup.Id);
     var effectivePermissionMode = liveGroup?.PermissionMode ?? "";
     var activeGroupTitle = liveGroup?.Name ?? group?.Name ?? "";
@@ -49,17 +60,29 @@
                         }
                         else if (effectiveMembers.Count == 1)
                         {
-                            <div class="octo-group-avatar-tile-single" style="@($"background-color:{AwBotUiHelpers.NormalizeColor(effectiveMembers[0].Color)};")">
-                                @AwBotUiHelpers.GetInitial(effectiveMembers[0].Name)
-                            </div>
+                            var first = effectiveMembers[0];
+                            <AwBotAvatarView BotId="@first.Id"
+                                             Name="@first.Name"
+                                             Slug="@first.Slug"
+                                             Color="@first.Color"
+                                             Icon="@first.Icon"
+                                             Image="@first.Image"
+                                             Size="18"
+                                             CornerRadius="4" />
                         }
                         else
                         {
                             @foreach (var member in effectiveMembers.Take(4))
                             {
-                                <div @key="@member.Id" class="octo-group-avatar-tile" style="@($"background-color:{AwBotUiHelpers.NormalizeColor(member.Color)};")">
-                                    @AwBotUiHelpers.GetInitial(member.Name)
-                                </div>
+                                <AwBotAvatarView @key="@member.Id"
+                                                 BotId="@member.Id"
+                                                 Name="@member.Name"
+                                                 Slug="@member.Slug"
+                                                 Color="@member.Color"
+                                                 Icon="@member.Icon"
+                                                 Image="@member.Image"
+                                                 Size="9.5f"
+                                                 CornerRadius="2.5f" />
                             }
                         }
                     </div>
@@ -135,12 +158,19 @@
                             @foreach (var approval in roomPage.Approvals)
                             {
                                 var capturedApproval = approval;
+                                var approvalMember = effectiveMembers.FirstOrDefault(m => string.Equals(m.Id, capturedApproval.BotId, StringComparison.Ordinal));
                                 <div @key="@capturedApproval.ApprovalId" class="octo-bot-card" style="border-color: var(--arc-warning);">
                                     <div class="octo-row-between" style="gap: 8px;">
                                         <div class="octo-row-inline" style="gap: 6px; min-width: 0;">
-                                            <div class="octo-bot-avatar" style="@($"width:20px;height:20px;font-size:10px;background-color:{AwBotUiHelpers.NormalizeColor(capturedApproval.BotColor)};")">
-                                                @AwBotUiHelpers.GetInitial(capturedApproval.BotName)
-                                            </div>
+                                            <AwBotAvatarView BotId="@capturedApproval.BotId"
+                                                             Name="@capturedApproval.BotName"
+                                                             Slug="@approvalMember?.Slug"
+                                                             Color="@capturedApproval.BotColor"
+                                                             Icon="@approvalMember?.Icon"
+                                                             Image="@approvalMember?.Image"
+                                                             Size="20"
+                                                             CornerRadius="5"
+                                                             Status="needsYou" />
                                             <text style="font-weight: 600; font-size: 12px;">@capturedApproval.BotName</text>
                                             <AwA.Arc.Badge Variant="BadgeVariant.Warning">@AwBotUiHelpers.L(AppLangResourceKind.BotWorkItemStatusNeedsYou)</AwA.Arc.Badge>
                                         </div>
@@ -194,7 +224,35 @@
                                         </text>
                                         <text class="octo-settings-mono">@capturedMsg.CreatedAt.LocalDateTime.ToString("HH:mm", CultureInfo.InvariantCulture)</text>
                                     </div>
-                                    <text>@capturedMsg.Text</text>
+                                    @if (capturedMsg.IsOwner)
+                                    {
+                                        <text style="white-space: pre-wrap;">@capturedMsg.Text</text>
+                                    }
+                                    else if (!string.IsNullOrWhiteSpace(capturedMsg.Text))
+                                    {
+                                        var authorBotId = capturedMsg.AuthorBotId ?? capturedMsg.RequesterBotId;
+                                        var authorMember = string.IsNullOrWhiteSpace(authorBotId)
+                                            ? null
+                                            : effectiveMembers.FirstOrDefault(m => string.Equals(m.Id, authorBotId, StringComparison.Ordinal));
+                                        var authorRoomMember = string.IsNullOrWhiteSpace(authorBotId)
+                                            ? null
+                                            : liveGroup.GetRoomMembers(effectiveThreadId)
+                                                .FirstOrDefault(m => string.Equals(m.BotId, authorBotId, StringComparison.Ordinal));
+                                        var isRemoteAuthor = authorRoomMember?.Source is not null
+                                            || (authorMember is not null && AwBotUiHelpers.IsRemote(authorMember));
+                                        var authorServices = ResolveTurnMarkdownServices(isRemoteAuthor);
+                                        var authorWorkingDir = ResolveTurnWorkingDirectory(liveGroup, authorMember);
+                                        var authorImageBaseUri = ResolveTurnImageBaseUri(authorWorkingDir, isRemoteAuthor);
+                                        <div class="octo-bot-markdown-body" data-slot="group-message-markdown-body">
+                                            <AwA.Arc.Markdown Text="@capturedMsg.Text"
+                                                              Services="@authorServices"
+                                                              ImageBaseUri="@authorImageBaseUri"
+                                                              FontSize="@AgentChatMarkdownFontSize"
+                                                              FontFamily="@AgentChatMarkdownFontFamily"
+                                                              OpensLinks="false"
+                                                              OnLinkClicked="@(args => HandleMarkdownLinkClicked(args, authorWorkingDir, isRemoteAuthor))" />
+                                        </div>
+                                    }
                                     @if (capturedMsg.PausedByHopLimit)
                                     {
                                         <div class="octo-row-inline" style="gap: 8px; padding-top: 4px;">
@@ -211,14 +269,21 @@
                                 @foreach (var turn in capturedMsg.Turns)
                                 {
                                     var capturedTurn = turn;
+                                    var turnMember = effectiveMembers.FirstOrDefault(m => string.Equals(m.Id, capturedTurn.BotId, StringComparison.Ordinal));
                                     var livePreview = GetTurnBodyText(svc, capturedTurn);
                                     var isTurnActive = capturedTurn.Status is BotGroupTurnStatus.Queued or BotGroupTurnStatus.Running;
                                     <div @key="@capturedTurn.OperationId" class="octo-bot-bubble" data-slot="group-turn-bubble" data-turn-status="@capturedTurn.Status.ToString().ToLowerInvariant()">
                                         <div class="octo-row-between" style="gap: 8px;">
                                             <div class="octo-row-inline" style="gap: 6px; min-width: 0;">
-                                                <div class="octo-bot-avatar" style="@($"width:18px;height:18px;font-size:10px;background-color:{AwBotUiHelpers.NormalizeColor(capturedTurn.BotColor)};")">
-                                                    @AwBotUiHelpers.GetInitial(capturedTurn.BotName)
-                                                </div>
+                                                <AwBotAvatarView BotId="@capturedTurn.BotId"
+                                                                 Name="@capturedTurn.BotName"
+                                                                 Slug="@turnMember?.Slug"
+                                                                 Color="@capturedTurn.BotColor"
+                                                                 Icon="@(capturedTurn.BotIcon ?? turnMember?.Icon)"
+                                                                 Image="@turnMember?.Image"
+                                                                 Size="18"
+                                                                 CornerRadius="5"
+                                                                 Status="@(isTurnActive ? "running" : "idle")" />
                                                 <text style="font-weight: 600; font-size: var(--arc-type-xs);">@capturedTurn.BotName</text>
                                                 <AwA.Arc.Badge Variant="@ResolveTurnBadgeVariant(capturedTurn.Status)">
                                                     @FormatTurnStatus(capturedTurn.Status)
@@ -280,7 +345,24 @@
                                         </div>
                                         @if (!string.IsNullOrWhiteSpace(livePreview))
                                         {
-                                            <text style="white-space: pre-wrap;">@livePreview</text>
+                                            var isRemoteTurn = capturedTurn.Source is not null;
+                                            var turnServices = ResolveTurnMarkdownServices(isRemoteTurn);
+                                            var turnWorkingDir = ResolveTurnWorkingDirectory(liveGroup, turnMember);
+                                            var turnImageBaseUri = ResolveTurnImageBaseUri(turnWorkingDir, isRemoteTurn);
+                                            var (turnStream, turnStaticText) = SyncTurnMarkdown(capturedTurn.OperationId, livePreview, isTurnActive, turnServices);
+                                            <div class="octo-bot-markdown-body" data-slot="group-turn-markdown-body">
+                                                <AwA.Arc.Markdown Stream="@turnStream"
+                                                                  Text="@turnStaticText"
+                                                                  Services="@turnServices"
+                                                                  ImageBaseUri="@turnImageBaseUri"
+                                                                  FontSize="@AgentChatMarkdownFontSize"
+                                                                  FontFamily="@AgentChatMarkdownFontFamily"
+                                                                  StreamReveal="@ResolveStreamReveal()"
+                                                                  ShowStreamCaret="false"
+                                                                  IsPaced="@(isTurnActive && turnStream is not null)"
+                                                                  OpensLinks="false"
+                                                                  OnLinkClicked="@(args => HandleMarkdownLinkClicked(args, turnWorkingDir, isRemoteTurn))" />
+                                            </div>
                                         }
                                         @if (!string.IsNullOrWhiteSpace(capturedTurn.Error))
                                         {
@@ -313,7 +395,21 @@
                                 <text style="font-weight: 600; font-size: var(--arc-type-xs);">@msg.SenderName</text>
                                 <text class="octo-settings-mono">@msg.Timestamp</text>
                             </div>
-                            <text>@msg.Content</text>
+                            @if (msg.Role == "user")
+                            {
+                                <text style="white-space: pre-wrap;">@msg.Content</text>
+                            }
+                            else
+                            {
+                                <div class="octo-bot-markdown-body" data-slot="group-fallback-markdown-body">
+                                    <AwA.Arc.Markdown Text="@msg.Content"
+                                                      Services="@EffectiveMarkdownServices"
+                                                      FontSize="@AgentChatMarkdownFontSize"
+                                                      FontFamily="@AgentChatMarkdownFontFamily"
+                                                      OpensLinks="false"
+                                                      OnLinkClicked="@(args => HandleMarkdownLinkClicked(args, workingDir: null, isRemote: false))" />
+                                </div>
+                            }
                         </div>
                     }
                 }
@@ -338,9 +434,14 @@
                                  data-action="mention-member"
                                  data-member-id="@capturedMember.Id"
                                  @onclick="@(() => InsertMention(capturedMember))">
-                                <div class="octo-bot-avatar" style="@($"width:16px;height:16px;font-size:9px;background-color:{AwBotUiHelpers.NormalizeColor(capturedMember.Color)};")">
-                                    @AwBotUiHelpers.GetInitial(capturedMember.Name)
-                                </div>
+                                <AwBotAvatarView BotId="@capturedMember.Id"
+                                                 Name="@capturedMember.Name"
+                                                 Slug="@capturedMember.Slug"
+                                                 Color="@capturedMember.Color"
+                                                 Icon="@capturedMember.Icon"
+                                                 Image="@capturedMember.Image"
+                                                 Size="16"
+                                                 CornerRadius="4" />
                                 <text>@($"@{capturedMember.Name}")</text>
                             </div>
                         }
@@ -512,9 +613,14 @@
 @code {
     private readonly List<AwBotMessageItem> _messages = [];
     private readonly ConcurrentDictionary<string, string> _streamingPreviews = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, TurnMarkdownState> _turnStreams = new(StringComparer.Ordinal);
     private readonly List<DiscoveredCustomization> _groupCustomAgents = [];
     private IBotGroupService? _subscribedGroupService;
     private AwBotRuntimeBridge? _subscribedBridge;
+    private StreamRevealOptions? _cachedStreamReveal;
+    private string? _cachedRevealEffect;
+    private string? _cachedRevealUnit;
+    private bool _isUnmounted;
 
     public AwBotRuntimeBridge? Bridge { get; set; }
     public IBotGroupService? GroupService { get; set; }
@@ -523,6 +629,8 @@
     public IReadOnlyList<BotDefinition>? AvailableBots { get; set; }
     public IReadOnlyList<DiscoveredCustomization>? CustomAgentsOverride { get; set; }
     public string? ThreadId { get; set; }
+    public MarkdownServices? MarkdownServices { get; set; }
+    public Action<string>? OnLinkClicked { get; set; }
     public Action<string>? OnGroupDeleted { get; set; }
     public Action<string>? OnInspectBot { get; set; }
 
@@ -584,9 +692,16 @@
         AwBotsStyles.EnsureRegistered();
         AwSettingsStyles.EnsureRegistered();
         AppLangResources.LanguageChanged += OnLanguageChanged;
+        AwAgentChatTypographyRuntime.Changed += OnTypographyChanged;
         if (!string.IsNullOrWhiteSpace(ThreadId))
         {
             ActiveThreadId = ThreadId!;
+        }
+        else if (EffectiveGroupService is { } initialSvc
+            && Group is { } initialGroup
+            && string.Equals(initialSvc.CurrentGroup?.Id, initialGroup.Id, StringComparison.Ordinal))
+        {
+            ActiveThreadId = initialSvc.CurrentThreadId ?? "";
         }
 
         if (EffectiveGroupService is { } svc)
@@ -750,7 +865,10 @@
 
     protected override void OnUnmount()
     {
+        _isUnmounted = true;
         AppLangResources.LanguageChanged -= OnLanguageChanged;
+        AwAgentChatTypographyRuntime.Changed -= OnTypographyChanged;
+        DisposeAllTurnStreams();
         if (_subscribedGroupService is not null)
         {
             _subscribedGroupService.Changed -= OnGroupServiceChanged;
@@ -767,7 +885,19 @@
 
     private void OnLanguageChanged(object? sender, string _) => LangVersion++;
 
-    private void OnBridgeChanged(object? sender, EventArgs e) => PostToUi(() => Revision++);
+    private void OnTypographyChanged(object? sender, EventArgs _) => PostToUi(() => Revision++);
+
+    private void OnBridgeChanged(object? sender, EventArgs e) => PostToUi(() =>
+    {
+        if (EffectiveBridge is { } bridge
+            && Group is { } grp
+            && string.Equals(bridge.SelectedGroupId, grp.Id, StringComparison.Ordinal))
+        {
+            ActiveThreadId = bridge.SelectedGroupThreadId ?? "";
+        }
+
+        Revision++;
+    });
 
     private void OnGroupServiceChanged(object? sender, BotGroupChangedEventArgs e)
     {
@@ -776,7 +906,16 @@
             return;
         }
 
-        PostToUi(() => Revision++);
+        PostToUi(() =>
+        {
+            if (e.Kind == BotGroupChangeKind.Selection
+                && (Group is null || e.GroupId is null || string.Equals(e.GroupId, Group.Id, StringComparison.Ordinal)))
+            {
+                ActiveThreadId = e.ThreadId ?? "";
+            }
+
+            Revision++;
+        });
     }
 
     private void OnGroupStreamingUpdated(object? sender, BotGroupStreamingEventArgs e)
@@ -787,17 +926,252 @@
         }
 
         _streamingPreviews[e.OperationId] = e.PreviewText;
-        PostToUi(() => Revision++);
+        PostToUi(() =>
+        {
+            // Push monotonic deltas straight into the open StreamMark stream so streaming turns
+            // render incrementally without tearing down or rebuilding the room view on every chunk.
+            if (_turnStreams.TryGetValue(e.OperationId, out var state)
+                && !state.IsCompleted
+                && e.PreviewText.StartsWith(state.AppliedText, StringComparison.Ordinal))
+            {
+                if (e.PreviewText.Length > state.AppliedText.Length)
+                {
+                    state.Stream.Push(e.PreviewText[state.AppliedText.Length..]);
+                    state.AppliedText = e.PreviewText;
+                }
+
+                return;
+            }
+
+            Revision++;
+        });
+    }
+
+    private MarkdownServices EffectiveMarkdownServices => MarkdownServices ?? AwMarkdownServicesFactory.Shared;
+
+    private double AgentChatMarkdownFontSize => AwAgentChatTypographyRuntime.Current.MarkdownFontSize;
+
+    private IReadOnlyList<string>? AgentChatMarkdownFontFamily => AwAgentChatTypographyRuntime.Current.MarkdownFontFamilies;
+
+    private MarkdownServices ResolveTurnMarkdownServices(bool isRemoteTurn)
+    {
+        var services = EffectiveMarkdownServices;
+        return isRemoteTurn ? AwMarkdownImages.ForRemoteContent(services) : services;
+    }
+
+    private static string? ResolveTurnWorkingDirectory(BotGroupDefinition liveGroup, BotDefinition? turnMember)
+    {
+        if (!string.IsNullOrWhiteSpace(turnMember?.WorkingDirectory))
+        {
+            return turnMember.WorkingDirectory.Trim();
+        }
+
+        return !string.IsNullOrWhiteSpace(liveGroup.WorkingDirectory)
+            ? liveGroup.WorkingDirectory.Trim()
+            : null;
+    }
+
+    private static string? ResolveTurnImageBaseUri(string? workingDir, bool isRemoteTurn) =>
+        isRemoteTurn ? null : AwMarkdownImages.AllowDirectory(workingDir);
+
+    private StreamRevealOptions ResolveStreamReveal()
+    {
+        var appearance = AwAppHost.IsInitialized
+            ? AwAppHost.TryGetExisting<ISettingsStore>()?.Current.Appearance
+            : null;
+        var effect = appearance?.StreamRevealEffect;
+        var unit = appearance?.StreamRevealUnit;
+        if (_cachedStreamReveal is not null
+            && string.Equals(_cachedRevealEffect, effect, StringComparison.Ordinal)
+            && string.Equals(_cachedRevealUnit, unit, StringComparison.Ordinal))
+        {
+            return _cachedStreamReveal;
+        }
+
+        _cachedRevealEffect = effect;
+        _cachedRevealUnit = unit;
+        _cachedStreamReveal = AwMarkdownServicesFactory.CreateStreamRevealOptions(effect, unit);
+        return _cachedStreamReveal;
+    }
+
+    private (MarkdownStream? Stream, string? StaticText) SyncTurnMarkdown(
+        string operationId,
+        string markdownText,
+        bool isActive,
+        MarkdownServices services)
+    {
+        if (_turnStreams.TryGetValue(operationId, out var existing))
+        {
+            var sameServices = ReferenceEquals(existing.Services, services);
+            if (isActive)
+            {
+                if (sameServices && !existing.IsCompleted && markdownText.StartsWith(existing.AppliedText, StringComparison.Ordinal))
+                {
+                    if (markdownText.Length > existing.AppliedText.Length)
+                    {
+                        existing.Stream.Push(markdownText[existing.AppliedText.Length..]);
+                        existing.AppliedText = markdownText;
+                    }
+
+                    return (existing.Stream, null);
+                }
+
+                existing.Stream.Dispose();
+                _turnStreams.Remove(operationId);
+            }
+            else
+            {
+                if (sameServices && markdownText.StartsWith(existing.AppliedText, StringComparison.Ordinal))
+                {
+                    if (markdownText.Length > existing.AppliedText.Length)
+                    {
+                        existing.Stream.Push(markdownText[existing.AppliedText.Length..]);
+                        existing.AppliedText = markdownText;
+                    }
+
+                    if (!existing.IsCompleted)
+                    {
+                        existing.Stream.Complete();
+                        existing.IsCompleted = true;
+                    }
+
+                    return (existing.Stream, null);
+                }
+
+                existing.Stream.Dispose();
+                _turnStreams.Remove(operationId);
+                return (null, markdownText);
+            }
+        }
+
+        if (!isActive)
+        {
+            return (null, markdownText);
+        }
+
+        var stream = AwMarkdownServicesFactory.CreateStream(services, smooth: true);
+        stream.Push(markdownText);
+        _turnStreams[operationId] = new TurnMarkdownState(stream, markdownText, services);
+        return (stream, null);
+    }
+
+    private void PruneStaleTurnStreams(BotGroupRoomPage roomPage)
+    {
+        if (_turnStreams.Count == 0)
+        {
+            return;
+        }
+
+        HashSet<string> activeOperationIds = new(StringComparer.Ordinal);
+        foreach (var message in roomPage.Messages)
+        {
+            foreach (var turn in message.Turns)
+            {
+                activeOperationIds.Add(turn.OperationId);
+            }
+        }
+
+        List<string>? staleKeys = null;
+        foreach (var key in _turnStreams.Keys)
+        {
+            if (!activeOperationIds.Contains(key))
+            {
+                staleKeys ??= [];
+                staleKeys.Add(key);
+            }
+        }
+
+        if (staleKeys is null)
+        {
+            return;
+        }
+
+        foreach (var key in staleKeys)
+        {
+            if (_turnStreams.Remove(key, out var state))
+            {
+                state.Stream.Dispose();
+            }
+        }
+    }
+
+    private void DisposeAllTurnStreams()
+    {
+        foreach (var state in _turnStreams.Values)
+        {
+            state.Stream.Dispose();
+        }
+
+        _turnStreams.Clear();
+    }
+
+    private void HandleMarkdownLinkClicked(LinkClickedEventArgs args, string? workingDir, bool isRemote)
+    {
+        if (string.IsNullOrWhiteSpace(args.Url))
+        {
+            return;
+        }
+
+        args.Handled = true;
+        var target = args.Url.Trim();
+        if (OnLinkClicked is not null)
+        {
+            OnLinkClicked.Invoke(target);
+            return;
+        }
+
+        if (AwAppHost.IsInitialized && AwAppHost.TryGetExisting<AwWorkbenchRuntime>() is { } runtime)
+        {
+            runtime.HandleAgentLinkClicked(target, workingDir ?? string.Empty, allowLocalPaths: !isRemote);
+            return;
+        }
+
+        var candidate = target.StartsWith("www.", StringComparison.OrdinalIgnoreCase)
+            ? $"https://{target}"
+            : target;
+        if (Uri.TryCreate(candidate, UriKind.Absolute, out var uri)
+            && (string.Equals(uri.Scheme, Uri.UriSchemeHttp, StringComparison.OrdinalIgnoreCase)
+                || string.Equals(uri.Scheme, Uri.UriSchemeHttps, StringComparison.OrdinalIgnoreCase)
+                || string.Equals(uri.Scheme, Uri.UriSchemeMailto, StringComparison.OrdinalIgnoreCase))
+            && AwAppHost.IsInitialized
+            && AwAppHost.TryGetExisting<AwPlatformServices>() is { } platform)
+        {
+            _ = platform.Launcher.LaunchUriAsync(uri);
+        }
+    }
+
+    private sealed class TurnMarkdownState(MarkdownStream stream, string appliedText, MarkdownServices services)
+    {
+        public MarkdownStream Stream { get; } = stream;
+        public string AppliedText { get; set; } = appliedText;
+        public MarkdownServices Services { get; } = services;
+        public bool IsCompleted { get; set; }
     }
 
     private string? ResolveEffectiveThreadId(BotGroupDefinition? liveGroup)
     {
-        var candidate = !string.IsNullOrWhiteSpace(ActiveThreadId)
-            ? ActiveThreadId
-            : !string.IsNullOrWhiteSpace(ThreadId)
-                ? ThreadId
-                : null;
-        if (liveGroup is null || string.IsNullOrWhiteSpace(candidate))
+        if (liveGroup is null)
+        {
+            return null;
+        }
+
+        string? candidate;
+        if (EffectiveGroupService is { } svc
+            && svc.CurrentGroup is { } current
+            && string.Equals(current.Id, liveGroup.Id, StringComparison.Ordinal))
+        {
+            candidate = svc.CurrentThreadId;
+        }
+        else
+        {
+            candidate = !string.IsNullOrWhiteSpace(ActiveThreadId)
+                ? ActiveThreadId
+                : !string.IsNullOrWhiteSpace(ThreadId)
+                    ? ThreadId
+                    : null;
+        }
+
+        if (string.IsNullOrWhiteSpace(candidate))
         {
             return null;
         }
@@ -1131,10 +1505,21 @@
 
     private void PostToUi(Action action)
     {
+        if (_isUnmounted)
+        {
+            return;
+        }
+
         var dispatcher = AwAppHost.IsInitialized ? AwAppHost.TryGetExisting<AwPlatformServices>()?.Dispatcher : null;
         if (dispatcher is not null && !dispatcher.CheckAccess())
         {
-            dispatcher.Post(action);
+            dispatcher.Post(() =>
+            {
+                if (!_isUnmounted)
+                {
+                    action();
+                }
+            });
             return;
         }
 

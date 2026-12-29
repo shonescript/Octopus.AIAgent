@@ -36,7 +36,8 @@ internal readonly record struct InProcessPolicy(TeamEnforcedPolicy? Team)
 
     internal IReadOnlyList<EngineModel> Models(ModelProviderRecord provider)
     {
-        var models = EngineRules.ProviderModels(provider);
+        if (InProcessBackendResolver.ResolveProtocol(provider) is not { } protocol) return [];
+        var models = EngineRules.ProviderModels(provider, protocol);
         if (Team is null) return models;
 
         var filtered = new List<EngineModel>();
@@ -75,11 +76,14 @@ internal sealed class InProcessBackendResolver(
     IModelProviderService providers,
     ITeamConfigService? teamConfig = null)
 {
-    // Team and CoWork records require an ephemeral proxy. FreeHand only connects to the user's direct API endpoints.
-    internal static bool Supports(ModelProviderRecord provider) =>
-        provider is { Enabled: true, Protocol: ProviderProtocol.OpenAIResponses or ProviderProtocol.OpenAIChat }
-        && !string.IsNullOrWhiteSpace(provider.Id)
-        && !CoWorkProviderIds.IsCoWorkProvider(provider.Id) && !TeamProviderIds.IsTeamProvider(provider.Id);
+    // Team and CoWork records require an ephemeral proxy. In-process agents only connect to direct API endpoints.
+    internal static ProviderProtocol? ResolveProtocol(ModelProviderRecord provider) =>
+        provider.Enabled && !string.IsNullOrWhiteSpace(provider.Id)
+        && !CoWorkProviderIds.IsCoWorkProvider(provider.Id) && !TeamProviderIds.IsTeamProvider(provider.Id)
+        && provider.TryResolveEndpointFor(InProcessAgent.PreferredProtocols, out var endpoint)
+            ? endpoint?.Protocol : null;
+
+    internal static bool Supports(ModelProviderRecord provider) => ResolveProtocol(provider) is not null;
 
     internal IReadOnlyList<ModelProviderRecord> ListProviders() => providers.ListProviders().Where(Supports).ToList();
 
@@ -107,8 +111,15 @@ internal sealed class InProcessBackendResolver(
         profile?.DefaultBackend is { Length: > 0 } configured && configured != backendRef ? null : profile?.Model?.Trim();
 
     internal static bool CanSelectModel(ModelProviderRecord provider, string? modelId) =>
-        !string.IsNullOrWhiteSpace(modelId) && !modelId.Any(char.IsControl)
-        && !provider.Models.Any(m => !m.Enabled && string.Equals(m.Id, modelId, StringComparison.OrdinalIgnoreCase));
+        ResolveProtocol(provider) is { } protocol && CanSelectModel(provider, modelId, protocol);
+
+    private static bool CanSelectModel(ModelProviderRecord provider, string? modelId, ProviderProtocol protocol)
+    {
+        if (string.IsNullOrWhiteSpace(modelId) || modelId.Any(char.IsControl)) return false;
+        var id = modelId.Trim();
+        return !provider.Models.Any(m => string.Equals(m.Id, id, StringComparison.OrdinalIgnoreCase)
+            && (!m.Enabled || !m.SupportsProtocol(protocol)));
+    }
 
     internal InProcessBackend Resolve(string? backendRef, string? modelId) =>
         Resolve(backendRef, modelId, InProcessAgent.FreeHandId, default);
@@ -118,13 +129,13 @@ internal sealed class InProcessBackendResolver(
         if (!catalog.IsEnabled(agentId)) throw Error(AppLangResourceKind.FreeHandDisabled);
         if (policy.Restriction is { } restriction) throw Error(restriction);
         if (!AgentBackendRefs.TryParseProvider(backendRef, out var id)
-            || providers.Find(id) is not { } provider || !Supports(provider))
+            || providers.Find(id) is not { } provider || ResolveProtocol(provider) is not { } protocol)
         {
             throw Error(AppLangResourceKind.FreeHandProviderUnavailable);
         }
 
         var model = modelId?.Trim();
-        if (string.IsNullOrEmpty(model) || !CanSelectModel(provider, model))
+        if (string.IsNullOrEmpty(model) || !CanSelectModel(provider, model, protocol))
         {
             throw Error(AppLangResourceKind.FreeHandSelectModel);
         }
@@ -136,6 +147,8 @@ internal sealed class InProcessBackendResolver(
             models = [.. models, new EngineModel(model, model, null, provider.Name)];
         }
 
+        // Check the full model list first so a model restricted to another protocol cannot reappear as a custom id.
+        provider = provider.WithProtocolView(protocol);
         var endpoint = string.IsNullOrWhiteSpace(provider.BaseUrl) ? "https://api.openai.com/v1" : provider.BaseUrl.Trim().TrimEnd('/');
         if (endpoint.Any(char.IsControl) || endpoint.Contains('\\') || !Uri.TryCreate(endpoint, UriKind.Absolute, out var uri)
             || !(uri.Scheme == Uri.UriSchemeHttps || uri.Scheme == Uri.UriSchemeHttp && uri.IsLoopback)

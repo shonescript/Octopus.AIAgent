@@ -4596,8 +4596,33 @@ public sealed partial class AwComposerState : ObservableObject
     // "12 rows" means the same thing for the minimum height and for the point where the scrollbar appears.
     public const int ComposerRowHeightPx = 22;
     public const int ComposerVerticalPaddingPx = 20;
+    public const double ComposerResizePixelsPerRow = 20.0;
+    public const double ComposerLineHeightRatio = 1.45;
 
-    public static int ComposerHeightForRows(int rows) => (Math.Max(1, rows) * ComposerRowHeightPx) + ComposerVerticalPaddingPx;
+    public static int ComposerRowHeightForChatFontSize(double? chatFontSize)
+    {
+        var size = AppearanceSettings.NormalizeFontSize(chatFontSize);
+        if (size is null)
+        {
+            return ComposerRowHeightPx;
+        }
+
+        return (int)Math.Ceiling(size.Value * ComposerLineHeightRatio) + 3;
+    }
+
+    public static int ComposerHeightForRows(int rows, double? chatFontSize = null) =>
+        (Math.Max(1, rows) * ComposerRowHeightForChatFontSize(chatFontSize)) + ComposerVerticalPaddingPx;
+
+    public static double ComposerResizePixelsForChatFontSize(double? chatFontSize)
+    {
+        if (AppearanceSettings.NormalizeFontSize(chatFontSize) is null)
+        {
+            return ComposerResizePixelsPerRow;
+        }
+
+        var rowHeight = ComposerRowHeightForChatFontSize(chatFontSize);
+        return Math.Round(ComposerResizePixelsPerRow * rowHeight / ComposerRowHeightPx, 1, MidpointRounding.AwayFromZero);
+    }
 
     private int _composerRows = DefaultComposerRows;
 
@@ -6330,6 +6355,9 @@ public sealed partial class AwAgentGuiTabState : ObservableObject
     private string _expandedPlanMarkdown = string.Empty;
 
     [ObservableProperty]
+    private AwApprovalCardState? _expandedPlanApproval;
+
+    [ObservableProperty]
     private string _exportFormat = "markdown";
 
     [ObservableProperty]
@@ -6346,16 +6374,26 @@ public sealed partial class AwAgentGuiTabState : ObservableObject
 
     public const int DefaultVisibleTailCount = 256;
 
-    public void OpenPlanPreview(string title, string markdown)
+    public void OpenPlanPreview(string title, string markdown, AwApprovalCardState? approval = null)
     {
         ExpandedPlanTitle = title ?? string.Empty;
         ExpandedPlanMarkdown = markdown ?? string.Empty;
+        ExpandedPlanApproval = approval;
         IsPlanPreviewModalOpen = true;
     }
 
     public void ClosePlanPreview()
     {
         IsPlanPreviewModalOpen = false;
+        ExpandedPlanApproval = null;
+    }
+
+    public void ClosePlanPreviewForApproval(AwApprovalCardState? approval)
+    {
+        if (approval is not null && IsPlanPreviewModalOpen && ReferenceEquals(ExpandedPlanApproval, approval))
+        {
+            ClosePlanPreview();
+        }
     }
 
     public AwScriptPreviewState ScriptPreview { get; } = new();

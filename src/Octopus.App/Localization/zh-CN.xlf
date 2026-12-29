@@ -567,6 +567,7 @@
     <unit id="UpdatePublished"><segment><source>released {0}</source><target state="translated">{0} 发布</target></segment></unit>
     <unit id="UpdateNotes"><segment><source>Release notes</source><target state="translated">更新说明</target></segment></unit>
     <unit id="UpdateNotesTitle"><segment><source>What's new in {0}</source><target state="translated">{0} 更新内容</target></segment></unit>
+    <unit id="UpdateNotesHeading"><segment><source>What's new</source><target state="translated">更新内容</target></segment></unit>
     <unit id="AgentWaitingToast"><segment><source>{0} is waiting for you</source><target state="translated">{0} 在等你回复</target></segment></unit>
     <unit id="AgentWaitingView"><segment><source>View</source><target state="translated">查看</target></segment></unit>
     <unit id="ItemWaitingTip"><segment><source>Waiting for your reply</source><target state="translated">等待你的回复</target></segment></unit>
@@ -743,6 +744,7 @@
     <unit id="SettingsModifiedAgent"><segment><source>Modified</source><target state="translated">已修改</target></segment></unit>
     <unit id="SettingsPluginAgent"><segment><source>From {0}</source><target state="translated">来自 {0}</target></segment></unit>
     <unit id="IconCategoryLine"><segment><source>Line</source><target state="translated">线条</target></segment></unit>
+    <unit id="IconCategoryBloub"><segment><source>Bloub</source><target state="translated">Bloub</target></segment></unit>
     <unit id="IconCategoryFun"><segment><source>Fun</source><target state="translated">趣味</target></segment></unit>
     <unit id="IconCategoryNature"><segment><source>Nature</source><target state="translated">自然</target></segment></unit>
     <unit id="IconCategoryLife"><segment><source>Life</source><target state="translated">生活</target></segment></unit>
@@ -1829,6 +1831,13 @@
     <unit id="BotAvatarResetImage"><segment><source>Use icon instead</source><target state="translated">改用图标</target></segment></unit>
     <unit id="BotDialogUploadAvatar"><segment><source>Upload image</source><target state="translated">上传图片</target></segment></unit>
     <unit id="BotDialogRemoveAvatar"><segment><source>Remove image</source><target state="translated">移除图片</target></segment></unit>
+    <unit id="BotAvatarShapeLabel"><segment><source>Shape</source><target state="translated">造型</target></segment></unit>
+    <unit id="BotAvatarMaterialLabel"><segment><source>Material</source><target state="translated">材质</target></segment></unit>
+    <unit id="BotAvatarExpressionLabel"><segment><source>Expression</source><target state="translated">表情</target></segment></unit>
+    <unit id="BotAvatarColorLabel"><segment><source>Color</source><target state="translated">配色</target></segment></unit>
+    <unit id="BotAvatarCustomColorPlaceholder"><segment><source>#RRGGBB</source><target state="translated">#RRGGBB</target></segment></unit>
+    <unit id="BotAvatarRandomize"><segment><source>Randomize</source><target state="translated">随机</target></segment></unit>
+    <unit id="BotAvatarInteractiveHint"><segment><source>Click to react · Drag to comb plush</source><target state="translated">点击互动 · 毛绒可拖动抚摸</target></segment></unit>
     <unit id="BotConnectorTransportLabel"><segment><source>Transport</source><target state="translated">传输协议</target></segment></unit>
     <unit id="BotConnectorTokenLabel"><segment><source>Bearer Token (optional)</source><target state="translated">Bearer Token（可选）</target></segment></unit>
     <unit id="BotConnectorTokenPlaceholder"><segment><source>Saved securely in OS keychain</source><target state="translated">安全存入系统钥匙串，不写入配置文件</target></segment></unit>
@@ -2381,6 +2390,11 @@
     <unit id="SettingsUiFontSize"><segment><source>Interface font size</source><target state="translated">界面字号</target></segment></unit>
     <unit id="SettingsUiFontSizeHint"><segment><source>Adjust the base interface font size (8–24). Reset to follow the active layout style and theme default.</source><target state="translated">在 8–24 范围内调节界面基础字号，可随时恢复跟随当前界面风格与主题默认。</target></segment></unit>
     <unit id="SettingsTypographyReset"><segment><source>Reset</source><target state="translated">恢复默认</target></segment></unit>
+    <unit id="SettingsChatFont"><segment><source>Chat font</source><target state="translated">会话字体</target></segment></unit>
+    <unit id="SettingsChatFontHint"><segment><source>Font family for chat messages and the composer input. Interface, sidebar, terminal and code editor fonts stay independent.</source><target state="translated">用于会话消息与输入框的字体。界面、侧边栏、终端与代码编辑器字体保持独立不受影响。</target></segment></unit>
+    <unit id="SettingsChatFontDefault"><segment><source>Follow default</source><target state="translated">跟随默认</target></segment></unit>
+    <unit id="SettingsChatFontSize"><segment><source>Chat font size</source><target state="translated">会话字号</target></segment></unit>
+    <unit id="SettingsChatFontSizeHint"><segment><source>Adjust the chat message and composer input font size (8–24). Reset to follow the default.</source><target state="translated">在 8–24 范围内调节会话消息与输入框字号，可随时恢复跟随默认。</target></segment></unit>
     <unit id="BotWorkItemNewButton"><segment><source>New item</source><target state="translated">新建待办</target></segment></unit>
     <unit id="BotWorkItemEdit"><segment><source>Edit</source><target state="translated">编辑</target></segment></unit>
     <unit id="BotWorkItemDelete"><segment><source>Delete</source><target state="translated">删除</target></segment></unit>
@@ -2625,6 +2639,7 @@
     <unit id="TabStripNoMatchingTabs"><segment><source>No matching tabs</source><target state="translated">没有匹配的标签</target></segment></unit>
     <unit id="OpenInNewWindow"><segment><source>Open in New Window</source><target state="translated">在独立窗口中打开</target></segment></unit>
     <unit id="FocusDetachedWindow"><segment><source>Focus Window</source><target state="translated">聚焦独立窗口</target></segment></unit>
+    <unit id="MoveBackToMainWindow"><segment><source>Move to Main Window</source><target state="translated">移回主窗口</target></segment></unit>
     <unit id="DetachedWindowBadge"><segment><source>Window</source><target state="translated">独立窗</target></segment></unit>
     <unit id="DetachedPlaceholderTitle"><segment><source>Open in a separate window</source><target state="translated">已在独立窗口中打开</target></segment></unit>
     <unit id="DetachedPlaceholderDescription"><segment><source>This session is running in its own window. Close that window to bring it back here.</source><target state="translated">此会话正在独立窗口中运行，关闭该窗口后将自动回到此处。</target></segment></unit>
@@ -3303,6 +3318,9 @@
     <unit id="CloudDesktopFloatingHint"><segment><source>Open in floating window</source><target state="translated">悬浮小窗查看云端桌面与浏览器</target></segment></unit>
     <unit id="CloudDesktopSyncClipboard"><segment><source>Send Clipboard</source><target state="translated">同步剪贴板</target></segment></unit>
     <unit id="CloudDesktopTrafficNotice"><segment><source>Remote desktop traffic counts toward your plan's cloud and relay traffic usage.</source><target state="translated">远程桌面流量将正常计入当前套餐的云端与中继流量用量。</target></segment></unit>
+    <unit id="CloudDesktopReconnecting"><segment><source>Reconnecting remote desktop…</source><target state="translated">正在重新连接远程桌面…</target></segment></unit>
+    <unit id="CloudDesktopConnectionLost"><segment><source>Remote desktop connection was interrupted. Click Connect Desktop to reconnect.</source><target state="translated">远程桌面连接已中断，点击「连接桌面」可重新连接。</target></segment></unit>
+    <unit id="CloudDesktopStreamEnded"><segment><source>Remote desktop session ended on the cloud host. Click Connect Desktop to reconnect.</source><target state="translated">云端远程桌面会话已结束，点击「连接桌面」可重新连接。</target></segment></unit>
     <unit id="SettingsAutoDisconnectIdleAgents"><segment><source>Auto-disconnect idle ACP sessions</source><target state="translated">空闲自动断开 ACP 会话</target></segment></unit>
     <unit id="SettingsAutoDisconnectIdleAgentsHint"><segment><source>Disconnects inactive background ACP agent processes to free memory and handles without deleting session history. Reopening a tab or sending a message resumes automatically. Below one day, visible tabs and agents that started background commands or scheduled wakeups are kept for 7 days.</source><target state="translated">仅断开后台长期无活动的 ACP 智能体子进程以释放内存和句柄，不删除会话记录；重新点开标签或发消息时自动恢复会话。时长短于一天时，正在显示的标签，以及启动过后台命令或定时唤醒的智能体，仍保留 7 天。</target></segment></unit>
     <unit id="SettingsIdleDisconnectDuration"><segment><source>Idle disconnect timeout</source><target state="translated">空闲断开时长</target></segment></unit>
@@ -4073,5 +4091,20 @@
     <unit id="FreeHandLocalOnly"><segment><source>Open this agent in a local project or worktree without a sandbox, using the desktop chat view.</source><target state="translated">请在未启用沙盒的本机项目或工作树中，通过桌面对话界面打开此智能体。</target></segment></unit>
     <unit id="FreeHandTeamPolicy"><segment><source>The agent is unavailable because this project requires a team provider.</source><target state="translated">此项目要求使用团队提供商，无法使用此智能体。</target></segment></unit>
     <unit id="FreeHandInvalidBinding"><segment><source>This tab no longer matches an available workspace. Open a new tab in the current workspace.</source><target state="translated">此标签与可用工作区不匹配。请在当前工作区新建标签。</target></segment></unit>
+    <unit id="AgentGuiCodexCuaPipeChanged"><segment><source>Codex Computer Use (node_repl) pipe is unavailable or changed. Click Reconnect to reload the MCP child process without restarting Octopus.</source><target state="translated">Codex Computer Use (node_repl) 管道不可用或已轮换，请点击“重新连接”以重载 MCP 子进程（无需重启 Octopus）。</target></segment></unit>
+    <unit id="AgentGuiSystemTriggerLookAround"><segment><source>Look-around</source><target state="translated">定期巡视</target></segment></unit>
+    <unit id="AgentGuiSystemTriggerMemoryMaintenance"><segment><source>Memory maintenance</source><target state="translated">记忆维护</target></segment></unit>
+    <unit id="AgentGuiSystemTriggerScheduled"><segment><source>Scheduled run</source><target state="translated">定时任务</target></segment></unit>
+    <unit id="AgentGuiSystemTriggerScheduledNamed"><segment><source>Scheduled · {0}</source><target state="translated">定时任务 · {0}</target></segment></unit>
+    <unit id="AgentGuiSystemTriggerAutoCompact"><segment><source>Auto-compact context</source><target state="translated">自动压缩上下文</target></segment></unit>
+    <unit id="AgentGuiSystemTriggerEscalationBadge"><segment><source>Needs attention</source><target state="translated">需关注</target></segment></unit>
+    <unit id="AgentGuiSystemTriggerWorkItemLabel"><segment><source>Work item</source><target state="translated">关联任务</target></segment></unit>
+    <unit id="AgentGuiImpactedTrayTitle"><segment><source>Edited {0} files</source><target state="translated">已编辑 {0} 个文件</target></segment></unit>
+    <unit id="AgentGuiImpactedTrayTitleSingular"><segment><source>Edited 1 file</source><target state="translated">已编辑 1 个文件</target></segment></unit>
+    <unit id="AgentGuiImpactedTrayReview"><segment><source>Review</source><target state="translated">审阅</target></segment></unit>
+    <unit id="AgentGuiImpactedTrayShowMore"><segment><source>Show {0} more files</source><target state="translated">再显示 {0} 个文件</target></segment></unit>
+    <unit id="AgentGuiImpactedTrayShowMoreSingular"><segment><source>Show 1 more file</source><target state="translated">再显示 1 个文件</target></segment></unit>
+    <unit id="AgentGuiImpactedTrayShowLess"><segment><source>Show fewer files</source><target state="translated">收起文件列表</target></segment></unit>
+    <unit id="AgentGuiImpactedTrayOpenDiffTooltip"><segment><source>Open diff on the right</source><target state="translated">在右侧查看改动对比</target></segment></unit>
   </file>
 </xliff>

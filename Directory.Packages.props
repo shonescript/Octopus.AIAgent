@@ -1,12 +1,12 @@
 <Project>
     <!-- Every package version lives here. All AwAUI packages share AwAUIVersion, all AwAUI.Arc packages AwAUIArcVersion. -->
     <PropertyGroup>
-        <AwAUIVersion>0.3.24</AwAUIVersion>
-        <AwAUIArcVersion>0.3.9</AwAUIArcVersion>
+        <AwAUIVersion>0.3.29</AwAUIVersion>
+        <AwAUIArcVersion>0.3.11</AwAUIArcVersion>
     </PropertyGroup>
     <ItemGroup>
         <!-- Syntax-preserving edits to native agent configuration. -->
-        <PackageVersion Include="Tomlyn" Version="2.11.1" />
+        <PackageVersion Include="Tomlyn" Version="2.11.6" />
         <PackageVersion Include="YamlDotNet" Version="18.1.2" />
         <PackageVersion Include="MiniPty" Version="1.7.1" />
         <PackageVersion Include="LibGit2Sharp" Version="0.31.0" />
@@ -29,7 +29,7 @@
         <PackageVersion Include="Microsoft.Extensions.AI.OpenAI" Version="11.0.1" />
         <PackageVersion Include="JsonSchema.Net" Version="7.3.4" />
         <PackageVersion Include="Microsoft.NET.Test.Sdk" Version="18.13.0" />
-        <!-- Pinned to xunit.v3 3.2.x: the headless AwAUI test suites were validated on it; check them before moving to 4.x. -->
+        <!-- Pinned to xunit.v3 3.2.x: 4.x switches to Microsoft.Testing.Platform v2, which rejects VSTest `dotnet test <proj>` on .NET 11 SDK without migrating global.json, CI and run-app-tests.sh to MTP. -->
         <PackageVersion Include="xunit.v3" Version="3.2.2" />
         <PackageVersion Include="xunit.runner.visualstudio" Version="4.0.2" />
         <!-- Windows Terminal's ConPTY preserves DA1/color queries that the in-box host drops. -->
@@ -109,6 +109,9 @@
         <PackageVersion Include="AwAUI.Arc.Mobile" Version="$(AwAUIArcVersion)" />
         <PackageVersion Include="AwAUI.Arc.Video" Version="$(AwAUIArcVersion)" />
         <PackageVersion Include="AwAUI.Arc.QrCode" Version="$(AwAUIArcVersion)" />
+        <!-- Animated Bloub AI agent avatars (Flat, Plush, Sticker, Matrix). -->
+        <PackageVersion Include="AwAUI.Bloub" Version="0.1.1" />
+        <PackageVersion Include="AwAUI.Bloub.Core" Version="0.1.1" />
         <!-- Roslyn source generator dependencies for UI-agnostic .xlf localization. No newer than
              the compiler of the pinned SDK, or it refuses to load the generator (CS9057). -->
         <PackageVersion Include="Microsoft.CodeAnalysis.CSharp" Version="5.12.0" />

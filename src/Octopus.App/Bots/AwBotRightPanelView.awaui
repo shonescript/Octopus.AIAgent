@@ -10,9 +10,12 @@
 @using global::Octopus.App.Composition
 @using global::Octopus.App.Explorer
 @using global::Octopus.App.Platform
+@using global::Octopus.App.Remote
 @using global::Octopus.App.Sidebar
 @using global::Octopus.Core.Agents
 @using global::Octopus.Core.Bots
+@using global::Octopus.Remote.Client
+@using global::Octopus.Remote.Protocol
 
 @{
     var bot = EffectiveBot;
@@ -64,18 +67,19 @@
                             <div class="octo-row-between" style="gap: 10px;">
                                 <div class="octo-row-inline" style="gap: 10px; min-width: 0;">
                                     <div class="octo-bot-avatar-lg-wrap sm"
-                                         title="@(AwBotUiHelpers.IsRemote(bot) ? null : AwBotUiHelpers.L(AppLangResourceKind.BotAvatarPickerTitle))"
+                                         title="@AwBotUiHelpers.L(AppLangResourceKind.BotAvatarPickerTitle)"
                                          @onclick="@(() => ToggleAvatarPicker(bot))">
-                                        <div class="octo-bot-avatar-lg sm"
-                                             style="@($"background-color:{AwBotUiHelpers.NormalizeColor(bot.Color)};")">
-                                            @BuildAvatarInner(bot, iconSizePx: 19)
-                                            @if (!AwBotUiHelpers.IsRemote(bot))
-                                            {
-                                                <div class="octo-avatar-edit-overlay">
-                                                    <Icon Document="@ArcIcons.Pencil" Size="13px" />
-                                                </div>
-                                            }
-                                        </div>
+                                        <AwBotAvatarView BotId="@bot.Id"
+                                                         Name="@bot.Name"
+                                                         Slug="@bot.Slug"
+                                                         Color="@bot.Color"
+                                                         Icon="@bot.Icon"
+                                                         Image="@bot.Image"
+                                                         Size="38"
+                                                         CornerRadius="10"
+                                                         Status="@AwBotUiHelpers.GetBotStatusKind(bot)"
+                                                         Animate="true"
+                                                         ShowEditOverlay="true" />
                                     </div>
                                     <text style="font-size: 14px; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;">@bot.Name</text>
                                 </div>
@@ -87,7 +91,7 @@
                             </div>
                         </div>
 
-                        @if (ShowAvatarPicker && !AwBotUiHelpers.IsRemote(bot))
+                        @if (ShowAvatarPicker)
                         {
                             <div class="octo-bot-card" data-slot="bot-inline-avatar-picker">
                                 <AwBotAvatarPickerView BotId="@bot.Id"
@@ -95,6 +99,7 @@
                                                        InitialColor="@AwBotUiHelpers.NormalizeColor(bot.Color)"
                                                        InitialIcon="@bot.Icon"
                                                        InitialImage="@bot.Image"
+                                                       AllowImageUpload="@(!AwBotUiHelpers.IsRemote(bot))"
                                                        OnColorChanged="@(hex => ApplyAvatarColor(bot, hex))"
                                                        OnAvatarChanged="@(choice => ApplyAvatarChoice(bot, choice))" />
                             </div>
@@ -122,7 +127,7 @@
                                         <text style="color: var(--arc-text-secondary);">@(AwBotUiHelpers.IsZh ? "接口平台" : "Provider")</text>
                                     </div>
                                     <div style="min-width: 126px;">
-                                        <AwA.Arc.Select Value="@(bot.BackendRef ?? string.Empty)"
+                                        <AwA.Arc.Select Value="@ResolveSelectedProviderValue(bot)"
                                                         ValueChanged="@(v => PersistBotSetting(bot, b => b.BackendRef = string.IsNullOrWhiteSpace(v) ? null : v.Trim()))"
                                                         Options="@BuildProviderOptions(bot)"
                                                         Size="ControlSize.Small" />
@@ -346,22 +351,23 @@
                     <!-- Tab 1: Home Overview (1:1 matching Avalonia BotRightPanelView) -->
                     var statusKind = AwBotUiHelpers.GetBotStatusKind(bot);
                     <div class="octo-col" style="gap: 16px;" data-slot="bot-right-home">
-                        <!-- Bot identity header: 44x44 rounded-12px clickable avatar + name + status + Settings & More -->
+                        <!-- Bot identity header: 44x44 clickable Bloub / custom avatar + name + status + Settings & More -->
                         <div class="octo-bots-identity-header" data-slot="bot-identity-header">
                             <div class="octo-bot-avatar-lg-wrap"
                                  data-action="edit-avatar"
-                                 title="@(AwBotUiHelpers.IsRemote(bot) ? null : AwBotUiHelpers.L(AppLangResourceKind.BotAvatarPickerTitle))"
+                                 title="@AwBotUiHelpers.L(AppLangResourceKind.BotAvatarPickerTitle)"
                                  @onclick="@(() => ToggleAvatarPicker(bot))">
-                                <div class="octo-bot-avatar-lg"
-                                     style="@($"background-color:{AwBotUiHelpers.NormalizeColor(bot.Color)};")">
-                                    @BuildAvatarInner(bot, iconSizePx: 22)
-                                    @if (!AwBotUiHelpers.IsRemote(bot))
-                                    {
-                                        <div class="octo-avatar-edit-overlay">
-                                            <Icon Document="@ArcIcons.Pencil" Size="15px" />
-                                        </div>
-                                    }
-                                </div>
+                                <AwBotAvatarView BotId="@bot.Id"
+                                                 Name="@bot.Name"
+                                                 Slug="@bot.Slug"
+                                                 Color="@bot.Color"
+                                                 Icon="@bot.Icon"
+                                                 Image="@bot.Image"
+                                                 Size="44"
+                                                 CornerRadius="12"
+                                                 Status="@statusKind"
+                                                 Animate="true"
+                                                 ShowEditOverlay="true" />
                                 <div class="@($"octo-bot-status-dot-lg {statusKind}")" data-slot="bot-identity-status-dot" />
                             </div>
 
@@ -426,7 +432,7 @@
                         }
 
                         <!-- Inline Avatar Picker when clicked -->
-                        @if (ShowAvatarPicker && !AwBotUiHelpers.IsRemote(bot))
+                        @if (ShowAvatarPicker)
                         {
                             <div class="octo-bot-card" data-slot="bot-inline-avatar-picker">
                                 <AwBotAvatarPickerView BotId="@bot.Id"
@@ -434,6 +440,7 @@
                                                        InitialColor="@AwBotUiHelpers.NormalizeColor(bot.Color)"
                                                        InitialIcon="@bot.Icon"
                                                        InitialImage="@bot.Image"
+                                                       AllowImageUpload="@(!AwBotUiHelpers.IsRemote(bot))"
                                                        OnColorChanged="@(hex => ApplyAvatarColor(bot, hex))"
                                                        OnAvatarChanged="@(choice => ApplyAvatarChoice(bot, choice))" />
                             </div>
@@ -1407,6 +1414,9 @@
     private int _revision;
 
     private AwBotRuntimeBridge? _subscribedBridge;
+    private RemoteClientRuntime? _subscribedRemoteClient;
+    private IModelProviderService? _subscribedProviders;
+    private readonly HashSet<string> _remoteAgentRefreshTriggered = new(StringComparer.Ordinal);
 
     public string CurrentTab => ActiveTab;
 
@@ -1503,6 +1513,16 @@
             _subscribedBridge = Bridge;
             _subscribedBridge.Changed += OnBridgeChanged;
         }
+        if (AwAppHost.IsInitialized && AwAppHost.TryGetExisting<RemoteClientRuntime>() is { } remoteClient)
+        {
+            _subscribedRemoteClient = remoteClient;
+            _subscribedRemoteClient.AgentsChanged += OnRemoteAgentsChanged;
+        }
+        if (AwAppHost.IsInitialized && AwAppHost.TryGetExisting<IModelProviderService>() is { } providers)
+        {
+            _subscribedProviders = providers;
+            _subscribedProviders.Changed += OnProvidersChanged;
+        }
     }
 
     protected override void OnUnmount()
@@ -1512,6 +1532,16 @@
         {
             _subscribedBridge.Changed -= OnBridgeChanged;
             _subscribedBridge = null;
+        }
+        if (_subscribedRemoteClient is not null)
+        {
+            _subscribedRemoteClient.AgentsChanged -= OnRemoteAgentsChanged;
+            _subscribedRemoteClient = null;
+        }
+        if (_subscribedProviders is not null)
+        {
+            _subscribedProviders.Changed -= OnProvidersChanged;
+            _subscribedProviders = null;
         }
 
         _stageTransition?.Dispose();
@@ -1695,32 +1725,6 @@
         return items;
     }
 
-    private static Node BuildAvatarInner(BotDefinition bot, int iconSizePx)
-    {
-        var image = AwSidebarStyles.TryLoadIconImage(bot.Image, "bot-" + bot.Id);
-        if (image is not null)
-        {
-            return new Image
-            {
-                Source = image,
-                Alt = bot.Name,
-                Class = "octo-bot-avatar-img",
-            };
-        }
-
-        var lucide = AwBotIcons.ResolveAvatarIcon(bot.Icon) ?? AwSidebarStyles.ResolveProjectLucideIcon(bot.Icon);
-        if (lucide is not null)
-        {
-            return new Icon
-            {
-                Document = lucide,
-                Size = FormattableString.Invariant($"{iconSizePx}px"),
-            };
-        }
-
-        return new Text(AwBotUiHelpers.GetInitial(bot.Name));
-    }
-
     private static int ComputeNeedsCount(BotDefinition? bot)
     {
         if (bot is null)
@@ -1796,14 +1800,113 @@
         _ => "only_you",
     };
 
-    private static IReadOnlyList<SelectOption> BuildProviderOptions(BotDefinition bot)
+    private void OnProvidersChanged(object? sender, EventArgs e)
+    {
+        var dispatcher = Root?.Host?.Dispatcher;
+        if (dispatcher is not null && !dispatcher.CheckAccess())
+        {
+            dispatcher.Post(() => Revision++);
+        }
+        else
+        {
+            Revision++;
+        }
+    }
+
+    private void OnRemoteAgentsChanged(string hostId)
+    {
+        var bot = EffectiveBot;
+        if (bot is null || !AwBotUiHelpers.IsRemote(bot))
+        {
+            return;
+        }
+
+        var normalized = AwBotRuntimeBridge.NormalizeRemoteHostId(bot.HostDeviceKey);
+        if (!string.Equals(normalized, hostId, StringComparison.Ordinal))
+        {
+            return;
+        }
+
+        var dispatcher = Root?.Host?.Dispatcher;
+        if (dispatcher is not null && !dispatcher.CheckAccess())
+        {
+            dispatcher.Post(() => Revision++);
+        }
+        else
+        {
+            Revision++;
+        }
+    }
+
+    private string ResolveSelectedProviderValue(BotDefinition bot)
+    {
+        var raw = bot.BackendRef?.Trim();
+        if (string.IsNullOrEmpty(raw))
+        {
+            return string.Empty;
+        }
+
+        if (AgentBackendRefs.IsPool(raw))
+        {
+            return AgentBackendRefs.PoolBackendRef;
+        }
+
+        if (!AwBotUiHelpers.IsRemote(bot)
+            && AgentBackendRefs.TryParseProvider(raw, out var providerId)
+            && AwAppHost.IsInitialized
+            && AwAppHost.TryGetExisting<IModelProviderService>() is { } providerService
+            && providerService.Find(providerId) is { Enabled: true } resolved)
+        {
+            return AgentBackendRefs.Provider(resolved.Id);
+        }
+
+        return raw;
+    }
+
+    private IReadOnlyList<SelectOption> BuildProviderOptions(BotDefinition bot)
     {
         var options = new List<SelectOption>
         {
             new(string.Empty, AwBotUiHelpers.IsZh ? "跟随智能体默认" : "Follow agent default"),
         };
         var seen = new HashSet<string>(StringComparer.Ordinal);
-        if (AwAppHost.IsInitialized && AwAppHost.TryGetExisting<IModelProviderService>() is { } providerService)
+        var selectedValue = ResolveSelectedProviderValue(bot);
+
+        if (AwBotUiHelpers.IsRemote(bot))
+        {
+            var hostId = AwBotRuntimeBridge.NormalizeRemoteHostId(bot.HostDeviceKey);
+            var remoteClient = _subscribedRemoteClient
+                ?? (AwAppHost.IsInitialized ? AwAppHost.TryGetExisting<RemoteClientRuntime>() : null);
+            if (remoteClient is not null && !string.IsNullOrWhiteSpace(hostId))
+            {
+                var remoteAgents = remoteClient.AgentsOf(hostId);
+                if (remoteAgents.Count == 0 && _remoteAgentRefreshTriggered.Add(hostId))
+                {
+                    _ = remoteClient.RefreshAgentsAsync(hostId, rescan: false);
+                }
+
+                var remoteAgent = remoteAgents.FirstOrDefault(a =>
+                    string.Equals(a.Id, bot.AgentId, StringComparison.OrdinalIgnoreCase));
+                if (remoteAgent is not null)
+                {
+                    foreach (var provider in remoteAgent.Providers)
+                    {
+                        if (string.IsNullOrWhiteSpace(provider.Id))
+                        {
+                            continue;
+                        }
+
+                        var value = AgentBackendRefs.Provider(provider.Id);
+                        if (seen.Add(value))
+                        {
+                            var label = string.IsNullOrWhiteSpace(provider.Name) ? provider.Id : provider.Name;
+                            options.Add(new SelectOption(value, label));
+                        }
+                    }
+                }
+            }
+        }
+        else if (AwAppHost.IsInitialized && AwAppHost.TryGetExisting<IModelProviderService>() is { } providerService)
         {
             var def = AwAppHost.TryGetExisting<IAgentCatalog>()?.Find(bot.AgentId);
             var providers = def is not null
@@ -1825,19 +1928,59 @@
             }
         }
 
-        if (!string.IsNullOrWhiteSpace(bot.BackendRef) && seen.Add(bot.BackendRef))
+        if (AgentBackendRefs.IsPool(selectedValue) && seen.Add(AgentBackendRefs.PoolBackendRef))
         {
-            options.Add(new SelectOption(bot.BackendRef, bot.BackendRef));
+            options.Add(new SelectOption(AgentBackendRefs.PoolBackendRef, "Octopus Gateway"));
+        }
+
+        if (!string.IsNullOrWhiteSpace(selectedValue) && seen.Add(selectedValue))
+        {
+            options.Add(new SelectOption(selectedValue, FormatUnavailableBackendLabel(selectedValue)));
         }
 
         return options;
     }
 
-    private static IReadOnlyList<SelectOption> BuildAgentOptions(BotDefinition bot)
+    private static string FormatUnavailableBackendLabel(string backendRef)
+    {
+        var display = AgentBackendRefs.TryParseProvider(backendRef, out var providerId)
+            ? providerId
+            : AgentBackendRefs.TryParseAccount(backendRef, out var accountId)
+                ? accountId
+                : backendRef;
+        return AwBotUiHelpers.IsZh ? $"{display}（不可用）" : $"{display} (Unavailable)";
+    }
+
+    private IReadOnlyList<SelectOption> BuildAgentOptions(BotDefinition bot)
     {
         var options = new List<SelectOption>();
         var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-        if (AwAppHost.IsInitialized && AwAppHost.TryGetExisting<IAgentCatalog>() is { Definitions.Count: > 0 } catalog)
+
+        if (AwBotUiHelpers.IsRemote(bot))
+        {
+            var hostId = AwBotRuntimeBridge.NormalizeRemoteHostId(bot.HostDeviceKey);
+            var remoteClient = _subscribedRemoteClient
+                ?? (AwAppHost.IsInitialized ? AwAppHost.TryGetExisting<RemoteClientRuntime>() : null);
+            if (remoteClient is not null && !string.IsNullOrWhiteSpace(hostId))
+            {
+                var remoteAgents = remoteClient.AgentsOf(hostId);
+                if (remoteAgents.Count == 0 && _remoteAgentRefreshTriggered.Add(hostId))
+                {
+                    _ = remoteClient.RefreshAgentsAsync(hostId, rescan: false);
+                }
+
+                foreach (var agent in remoteAgents)
+                {
+                    if (!string.IsNullOrWhiteSpace(agent.Id) && seen.Add(agent.Id))
+                    {
+                        var label = string.IsNullOrWhiteSpace(agent.Name) ? agent.Id : agent.Name;
+                        options.Add(new SelectOption(agent.Id, label));
+                    }
+                }
+            }
+        }
+
+        if (options.Count == 0 && AwAppHost.IsInitialized && AwAppHost.TryGetExisting<IAgentCatalog>() is { Definitions.Count: > 0 } catalog)
         {
             foreach (var def in catalog.Definitions)
             {
@@ -1847,7 +1990,7 @@
                 }
             }
         }
-        else
+        else if (options.Count == 0)
         {
             foreach (var (id, label) in new[] { ("claude", "Claude Code"), ("codex", "Codex CLI"), ("gemini", "Gemini CLI"), ("agy", "Antigravity CLI") })
             {
@@ -2371,12 +2514,9 @@
         Revision++;
     }
 
-    private void ToggleAvatarPicker(BotDefinition bot)
+    private void ToggleAvatarPicker(BotDefinition _)
     {
-        if (!AwBotUiHelpers.IsRemote(bot))
-        {
-            ShowAvatarPicker = !ShowAvatarPicker;
-        }
+        ShowAvatarPicker = !ShowAvatarPicker;
     }
 
     private void ApplyAvatarColor(BotDefinition bot, string hex)
