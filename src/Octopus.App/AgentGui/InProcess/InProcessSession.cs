@@ -1,3 +1,4 @@
+using System.Collections.Immutable;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
@@ -14,18 +15,21 @@ using Octopus.FreeHand.Sessions;
 using Octopus.FreeHand.Shell;
 using Octopus.InProcessAgents;
 using Octopus.Platform;
+using Octopus.Runtime.AiAgent;
 
 namespace Octopus.App.AgentGui.InProcess;
 
 internal sealed record InProcessSubmission(Guid TurnId, string VisibleText, string WirePrompt, IReadOnlyList<string> SelectedPaths)
 {
+    internal ImmutableHashSet<string> BuiltInSelection { get; init; } = BuiltInTools.DefaultSelection;
     internal IReadOnlyList<string> Skills { get; init; } = [];
     internal string? CustomAgentId { get; init; }
     internal string? RoleInstructions { get; init; }
     internal string? PluginContext { get; init; }
     internal IReadOnlyList<AwWorkflowTaskItem> Tasks { get; init; } = [];
 
-    internal static InProcessSubmission Create(string visibleText, string wirePrompt, IReadOnlyList<AcpPromptAttachment>? attachments)
+    internal static InProcessSubmission Create(string visibleText, string wirePrompt, IReadOnlyList<AcpPromptAttachment>? attachments,
+        ImmutableHashSet<string>? builtInSelection = null)
     {
         if (attachments?.Any(static item => item.Kind != "file" || !Path.IsPathFullyQualified(item.Path)
             || item.Path.StartsWith(@"\\", StringComparison.Ordinal) || item.Path.StartsWith("//", StringComparison.Ordinal)
@@ -34,7 +38,10 @@ internal sealed record InProcessSubmission(Guid TurnId, string VisibleText, stri
             throw new NotSupportedException(AppLangResources.Get(AppLangResourceKind.FreeHandUnsupportedAttachment));
         }
 
-        return new(Guid.NewGuid(), visibleText, wirePrompt, attachments?.Select(static item => item.Path).ToArray() ?? []);
+        return new(Guid.NewGuid(), visibleText, wirePrompt, attachments?.Select(static item => item.Path).ToArray() ?? [])
+        {
+            BuiltInSelection = builtInSelection ?? BuiltInTools.DefaultSelection,
+        };
     }
 }
 
@@ -320,8 +327,9 @@ internal sealed class InProcessSession(
             current = ResolveForSession(backend.ModelId, backend);
             await Task.CompletedTask.ConfigureAwait(ConfigureAwaitOptions.ForceYielding);
             token.ThrowIfCancellationRequested();
-            var executable = DetectBash();
             var definition = loop is AiAgentLoop ai ? ai.Definition : AiAgentDefinition.Default;
+            var selected = submission.BuiltInSelection;
+            var executable = selected.Contains(BuiltInTools.Bash) && definition.AllowsTool(BuiltInTools.Bash) ? DetectBash() : null;
             var context = _services is null ? null : await _services.PrepareAsync(submission, definition,
                 () => Notice(AppLangResourceKind.AiAgentContextOmitted), token).ConfigureAwait(false);
             token.ThrowIfCancellationRequested();
@@ -338,7 +346,9 @@ internal sealed class InProcessSession(
                 ContextDirectory = lease.DirectoryPath,
                 RequireExistingContext = true,
                 BashAvailable = executable is not null,
-                OfficeAvailable = binding?.Approval.DecideAsync is not null && definition.AllowsTool(OfficeTool.Name),
+                LocalTools = binding?.Approval.DecideAsync is null ? []
+                    : selected.Where(name => name != BuiltInTools.Bash && BuiltInTools.IsReserved(name) && definition.AllowsTool(name))
+                        .ToImmutableHashSet(StringComparer.Ordinal),
                 OnContextOmitted = _ => Notice(AppLangResourceKind.AiAgentContextOmitted),
                 OnInvalidContextEdit = () => Notice(AppLangResourceKind.FreeHandInvalidEdit),
                 SanitizeToolText = InProcessHistory.Clean,
@@ -463,23 +473,22 @@ internal sealed class InProcessSession(
 
         private bool CanInvoke(AgentToolRequest request, AiAgentToolRegistration? registration)
         {
-            // FreeHand has no extension catalog. Only the built-in declaration may use the Office handler.
-            if (request.Tool.Name == OfficeTool.Name)
+            if (BuiltInTools.IsReserved(request.Tool.Name))
             {
-                return turn.OfficeAvailable && registration is null && ReferenceEquals(request.Tool, OfficeTool.Declaration)
-                    && OfficeTool.Accepts(request.Arguments);
+                return registration is null && turn.LocalTools.Contains(request.Tool.Name) && BuiltInTools.Accepts(request);
             }
             return context is not null && (registration is null
                 ? context.Tools.Contains(request.Tool)
                 : ReferenceEquals(request.Tool, registration.Declaration));
         }
 
-        private AiAgentOperation OfficeOperation(JsonElement arguments)
+        private AiAgentOperation LocalOperation(AgentToolRequest request)
         {
-            var command = OfficePreview(arguments.GetProperty("command"));
-            return new(OfficeTool.Declaration.Source, OfficeTool.Name, command, "1", default, async ct =>
+            var preview = request.Tool.Name == OfficeTool.Name ? OfficePreview(request.Arguments.GetProperty("command"))
+                : AiAgentMcpSession.RedactArguments(request.Arguments.GetRawText());
+            return new(request.Tool.Source, request.Tool.Name, preview, "1", default, async ct =>
             {
-                var result = await OfficeTool.ExecuteAsync(lease.Metadata.Scope.WorkingDirectory, arguments, ct).ConfigureAwait(false);
+                var result = await BuiltInTools.ExecuteAsync(lease.Metadata.Scope.WorkingDirectory, request, ct).ConfigureAwait(false);
                 return new(result.Status is "Completed" or "Truncated", result.Status, result.Output);
             });
         }
@@ -512,7 +521,7 @@ internal sealed class InProcessSession(
                 if (!_calls.Add(request.CallId)) throw Unsupported();
                 Flush();
                 owner.ValidateExecution(turn, token);
-                var operation = request.Tool.Name == OfficeTool.Name ? OfficeOperation(request.Arguments)
+                var operation = BuiltInTools.IsReserved(request.Tool.Name) ? LocalOperation(request)
                     : registration is null ? context?.Resolve(request) : AiAgentSessionServices.ResolveExtension(request, registration);
                 var stamp = $"{request.Tool.Name}\n{operation?.Version}\n{request.Arguments.GetRawText()}";
                 var pending = new FreeHandEvent(turn.TurnId, "tool")
@@ -621,7 +630,7 @@ internal sealed class InProcessSession(
                 BashResult result;
                 try
                 {
-                    if (approval is null || executor is null || executable is null || owner._jobs is not { } jobs)
+                    if (!turn.BashAvailable || approval is null || executor is null || executable is null || owner._jobs is not { } jobs)
                     {
                         result = new(BashStatus.Denied, null, AppLangResources.Get(AppLangResourceKind.FreeHandBashDenied), false);
                         requestId = Guid.NewGuid().ToString("N");

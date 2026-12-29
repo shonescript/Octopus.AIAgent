@@ -34,16 +34,73 @@ public sealed partial class FreeHandExecutionTests
         await controller.SendPromptAsync("first", cancellationToken: ct);
         var first = Assert.Single(server.Requests);
         Assert.True(controller.State.Composer.InProcessBashMissing);
-        Assert.Equal("office", Assert.Single(first.GetProperty("tools").EnumerateArray()).GetProperty("name").GetString());
+        Assert.Equal("bash", Assert.Single(controller.State.Composer.SelectedBuiltInTools));
+        Assert.Empty(DeclaredTools(first));
         Assert.Empty(shell.Calls);
 
         shell.Available = true;
         await controller.SendPromptAsync("second", cancellationToken: ct).WaitAsync(TimeSpan.FromSeconds(10), ct);
         Assert.False(controller.State.Composer.InProcessBashMissing);
-        var tools = server.Requests[1].GetProperty("tools").EnumerateArray().Select(static tool => tool.GetProperty("name").GetString());
-        Assert.Equal(["bash", "office"], tools);
+        Assert.Equal("bash", Assert.Single(DeclaredTools(server.Requests[1])));
         Assert.Equal("one", Assert.Single(shell.Calls).CallId);
         Assert.Contains("SHELL_OUTPUT", server.Requests[2].GetRawText());
+    }
+
+    [Fact]
+    public async Task Read_file_uses_the_submitted_selection_and_history_survives_deselecting_all_tools()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var request = ResponseStart
+            + ResponseFunction(0, "inspect", """{"path":"notes.txt"}""", out var item, "read_file")
+            + ResponseCompleted(item);
+        await using var server = Responses(request, ResponseText("done"), ResponseText("remembered"));
+        var shell = new RecordingShell();
+        using var host = await StartAsync(shell, ct);
+        var controller = await OpenAsync(host, server, ct);
+        var composer = controller.State.Composer;
+        composer.SetBuiltInTool("bash", false);
+        composer.SetBuiltInTool("read_file", true);
+        await File.WriteAllTextAsync(Path.Combine(host.Root, "project", "notes.txt"), "APPROVED_FILE_CONTENT", ct);
+        var turn = controller.SendPromptAsync("inspect my notes", cancellationToken: ct);
+        var card = await WaitForCardAsync(controller.Bridge, turn, ct);
+        Assert.Equal("read_file", card.ToolName);
+        Assert.Contains("notes.txt", card.ToolArguments, StringComparison.Ordinal);
+        Assert.DoesNotContain("APPROVED_FILE_CONTENT", Assert.Single(server.Requests).GetRawText(), StringComparison.Ordinal);
+
+        composer.SetBuiltInTool("read_file", false);
+        Assert.True(controller.Bridge.TryApprove(card.Id));
+        await turn.WaitAsync(TimeSpan.FromSeconds(10), ct);
+        Assert.All(server.Requests, body => Assert.Equal("read_file", Assert.Single(DeclaredTools(body))));
+        Assert.Contains("APPROVED_FILE_CONTENT", server.Requests[1].GetRawText(), StringComparison.Ordinal);
+
+        await controller.SendPromptAsync("recall my notes", cancellationToken: ct);
+        var next = server.Requests[2];
+        Assert.Empty(DeclaredTools(next));
+        Assert.Contains("APPROVED_FILE_CONTENT", next.GetProperty("input").GetRawText(), StringComparison.Ordinal);
+        Assert.Empty(shell.Calls);
+        Assert.True(Has(Assert.Single(Approvals(host), e => Has(e, "kind", "started")), "toolName", "read_file"));
+    }
+
+    [Fact]
+    public async Task Unselected_Bash_rejects_the_whole_batch_even_with_full_access()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var request = ResponseStart
+            + ResponseFunction(0, "create", """{"path":"draft.txt","content":"draft"}""", out var first, "write_file")
+            + ResponseFunction(1, "shell", """{"command":"echo unexpected"}""", out var second)
+            + ResponseCompleted(first, second);
+        await using var server = Responses(request);
+        var shell = new RecordingShell();
+        using var host = await StartAsync(shell, ct);
+        var controller = await OpenAsync(host, server, ct);
+        controller.State.Composer.SetBuiltInTool("bash", false);
+        controller.State.Composer.SetBuiltInTool("write_file", true);
+        await controller.SelectPermissionAsync(PermissionModes.Full, ct);
+        await Assert.ThrowsAsync<InvalidOperationException>(() => controller.SendPromptAsync("check", cancellationToken: ct));
+        Assert.Equal("write_file", Assert.Single(DeclaredTools(Assert.Single(server.Requests))));
+        Assert.Empty(shell.Calls);
+        Assert.Empty(Approvals(host));
+        Assert.False(File.Exists(Path.Combine(host.Root, "project", "draft.txt")));
     }
 
     [Fact]
@@ -60,6 +117,7 @@ public sealed partial class FreeHandExecutionTests
         var shell = new RecordingShell { Available = false };
         using var host = await StartAsync(shell, ct);
         var controller = await OpenAsync(host, server, ct);
+        controller.State.Composer.SetBuiltInTool("office", true);
         var denied = Path.Combine(host.Root, "project", "denied.docx");
         var report = Path.Combine(host.Root, "project", "report.docx");
         var turn = controller.SendPromptAsync("create documents", cancellationToken: ct);
@@ -370,6 +428,10 @@ public sealed partial class FreeHandExecutionTests
     }
 
     private static LocalSseFixture Responses(params string[] replies) => new(replies) { RequestPath = "/v1/responses" };
+
+    private static IEnumerable<string?> DeclaredTools(JsonElement body) =>
+        body.TryGetProperty("tools", out var tools) && tools.ValueKind == JsonValueKind.Array
+            ? tools.EnumerateArray().Select(static tool => tool.GetProperty("name").GetString()) : [];
 
     private static async Task<LiveRuntimeTestHost> StartAsync(RecordingShell shell, CancellationToken cancellationToken)
     {

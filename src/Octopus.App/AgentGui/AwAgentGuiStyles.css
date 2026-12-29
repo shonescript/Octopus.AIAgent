@@ -4922,6 +4922,55 @@ div[data-slot="arc-popover-content"].aw-composer-popover-content,
     background-color: var(--arc-accent-strong);
 }
 
+.aw-composer-tools {
+    width: 290px;
+    max-height: 336px;
+    color: var(--arc-foreground);
+    overflow-y: auto;
+    display: flex;
+    flex-direction: column;
+    padding: 6px;
+}
+
+.aw-composer-tools .aw-composer-settings-header {
+    padding: 5px 8px 8px;
+}
+
+.aw-composer-tools .aw-composer-settings-divider {
+    margin: 0 6px 4px;
+}
+
+.aw-composer-tool-row {
+    display: flex;
+    flex-direction: row;
+    align-items: center;
+    gap: 8px;
+    min-height: 32px;
+    padding: 0 8px;
+    border-radius: 6px;
+    cursor: pointer;
+}
+
+.aw-composer-tool-row .aw-composer-settings-label {
+    flex: 1;
+    min-width: 0;
+}
+
+.aw-composer-tool-row:hover {
+    background-color: var(--arc-surface-muted);
+}
+
+.aw-composer-tool-name {
+    flex-shrink: 0;
+    font-family: var(--arc-font-mono);
+    font-size: 11px;
+    color: var(--arc-text-muted);
+}
+
+.aw-composer-tool-row[data-selected="true"] .aw-composer-tool-name {
+    color: var(--arc-accent-strong);
+}
+
 .aw-composer-settings-popover {
     width: 288px;
     padding: 12px 14px;

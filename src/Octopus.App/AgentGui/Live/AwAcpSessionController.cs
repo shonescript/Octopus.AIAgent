@@ -2571,7 +2571,7 @@ public sealed partial class AwAcpSessionController : ICollabSessionBridge, IAsyn
         RunOnUi(() =>
         {
             State.QueuedPrompts.Pause();
-            State.QueuedPrompts.EnqueueFirst(source ?? new AwComposerSendPayload(
+            var payload = source ?? new AwComposerSendPayload(
                 Text: text,
                 Attachments: attachments ?? [],
                 ModeId: State.Composer.SelectedModeId,
@@ -2582,7 +2582,8 @@ public sealed partial class AwAcpSessionController : ICollabSessionBridge, IAsyn
                 FastMode: State.Composer.FastMode,
                 ThinkingEnabled: State.Composer.ThinkingEnabled,
                 Mentions: mentions,
-                Quotes: quotes));
+                Quotes: quotes);
+            State.QueuedPrompts.EnqueueFirst(State.Composer.CaptureBuiltInSelection(payload));
             State.ErrorBanner = AppLangResources.Format(AppLangResourceKind.BudgetTurnHeld, (object?)AwUsageBudgetText.Reason(decision));
         });
 
@@ -2629,6 +2630,7 @@ public sealed partial class AwAcpSessionController : ICollabSessionBridge, IAsyn
         AwComposerSendPayload? sourcePayload,
         CancellationToken cancellationToken)
     {
+        var builtInSelection = sourcePayload?.BuiltInSelection ?? State.Composer.SelectedBuiltInTools;
         Interlocked.Increment(ref _promptSendInFlight);
         var promptInFlightHeld = true;
         RecordActivity();
@@ -2793,7 +2795,8 @@ public sealed partial class AwAcpSessionController : ICollabSessionBridge, IAsyn
 
             var acpAttachments = ConvertAttachments(attachments);
             var submission = isInProcess
-                ? InProcessSubmission.Create(AwTimelineMessageItem.StripInternalPromptWrappers(visibleText), wirePrompt, acpAttachments)
+                ? InProcessSubmission.Create(AwTimelineMessageItem.StripInternalPromptWrappers(visibleText), wirePrompt,
+                    acpAttachments, builtInSelection)
                 : null;
             if (submission is not null && State.Composer.IsAiAgent)
             {

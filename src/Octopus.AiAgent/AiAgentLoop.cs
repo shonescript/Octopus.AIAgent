@@ -24,7 +24,7 @@ public sealed class AiAgentLoop(
         {
             Model = string.IsNullOrWhiteSpace(turn.Model) ? Definition.PreferredModel ?? turn.Model : turn.Model,
             BashAvailable = turn.BashAvailable && Definition.AllowsTool("bash"),
-            OfficeAvailable = turn.OfficeAvailable && Definition.AllowsTool(OfficeTool.Name),
+            LocalTools = Definition.AllowedTools is null ? turn.LocalTools : turn.LocalTools.Intersect(Definition.AllowedTools),
             TaskMemory = Definition.AllowsContext("tasks") ? turn.TaskMemory : null,
         };
 
@@ -41,7 +41,7 @@ public sealed class AiAgentLoop(
                     var tool = registration.Declaration;
                     if (!Definition.AllowsTool(tool.Name) || registration.Revoked.IsCancellationRequested) continue;
                     if (source.Source != tool.Source || string.IsNullOrWhiteSpace(registration.Version)
-                        || tool.Name is "bash" or "load_skill" or OfficeTool.Name || tool.Name.StartsWith("mcp_", StringComparison.Ordinal)
+                        || BuiltInTools.IsReserved(tool.Name) || tool.Name == "load_skill" || tool.Name.StartsWith("mcp_", StringComparison.Ordinal)
                         || !registrations.TryAdd(tool.Name, registration))
                     {
                         throw new InvalidDataException("Invalid or conflicting extension tool registration.");

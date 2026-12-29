@@ -3969,7 +3969,19 @@
     <unit id="AiAgentSkillPlugin"><segment><source>Plugin</source><target state="translated">插件</target></segment></unit>
     <unit id="AiAgentRisk"><segment><source>AIAgent shares context, skills and memory with the selected provider. Bash can modify files. Discovering MCP tools can start processes or connect to services.</source><target state="translated">AIAgent 会将上下文、技能和记忆发送给所选供应商。Bash 可修改文件，发现 MCP 工具可能启动进程或连接外部服务。</target></segment></unit>
     <unit id="AiAgentFullRisk"><segment><source>Full Access · Tools may modify files or send data to services without asking.</source><target state="translated">完全访问 · 工具可自动改动文件或向外部服务发送数据。</target></segment></unit>
-    <unit id="AiAgentAskRisk"><segment><source>Review each Bash command, skill read and MCP action before allowing it.</source><target state="translated">请逐条核对 Bash 命令、技能读取和 MCP 操作。</target></segment></unit>
+    <unit id="BuiltInToolsButton"><segment><source>Tools {0}</source><target state="translated">工具 {0}</target></segment></unit>
+    <unit id="BuiltInToolsTitle"><segment><source>Built-in tools</source><target state="translated">内置工具</target></segment></unit>
+    <unit id="BuiltInToolsHint"><segment><source>Changes apply to messages you send next.</source><target state="translated">选择仅对之后发送的消息生效。</target></segment></unit>
+    <unit id="BuiltInToolBash"><segment><source>Run commands</source><target state="translated">执行命令</target></segment></unit>
+    <unit id="BuiltInToolRead"><segment><source>Read text</source><target state="translated">读取文本文件</target></segment></unit>
+    <unit id="BuiltInToolWrite"><segment><source>Write files</source><target state="translated">写入文件</target></segment></unit>
+    <unit id="BuiltInToolEdit"><segment><source>Replace text</source><target state="translated">替换文本</target></segment></unit>
+    <unit id="BuiltInToolList"><segment><source>List directory</source><target state="translated">列出目录</target></segment></unit>
+    <unit id="BuiltInToolGlob"><segment><source>Find files</source><target state="translated">匹配文件名</target></segment></unit>
+    <unit id="BuiltInToolGrep"><segment><source>Search contents</source><target state="translated">搜索文件内容</target></segment></unit>
+    <unit id="BuiltInToolOffice"><segment><source>Office documents</source><target state="translated">处理 Office 文档</target></segment></unit>
+    <unit id="BuiltInToolsOff"><segment><source>Built-in tools are off.</source><target state="translated">已关闭内置工具。</target></segment></unit>
+    <unit id="AiAgentAskRisk"><segment><source>Review each tool call, skill read and MCP action before allowing it.</source><target state="translated">请逐次核对工具调用、技能读取和 MCP 操作。</target></segment></unit>
     <unit id="AiAgentIdConflict"><segment><source>The ID “aiagent” is reserved. Octopus ignored another agent definition with this ID.</source><target state="translated">“aiagent” 是保留 ID，已忽略同名的其他智能体定义。</target></segment></unit>
     <unit id="AiAgentToolDenied"><segment><source>Tool call denied.</source><target state="translated">工具调用已拒绝。</target></segment></unit>
     <unit id="AiAgentToolFailed"><segment><source>Tool unavailable or changed. Check the service or skill and try again.</source><target state="translated">工具不可用或已变更，请检查服务或技能后重试。</target></segment></unit>
@@ -3994,7 +4006,7 @@
     <unit id="AiAgentMemoryPointer"><segment><source>{0} contains only a managed reference and adds no rules.</source><target state="translated">{0} 仅包含托管引用，无额外规则。</target></segment></unit>
     <unit id="AiAgentTeamPlanOnly"><segment><source>Your team requires plan-only mode. Choose an agent that supports it.</source><target state="translated">团队要求仅规划模式，请切换到支持此模式的智能体。</target></segment></unit>
     <unit id="AiAgentTeamModelRestricted"><segment><source>Team policy does not allow this model for AIAgent. Choose an allowed model.</source><target state="translated">团队策略不允许 AIAgent 使用此模型，请选择团队允许的模型。</target></segment></unit>
-    <unit id="AiAgentNoBash"><segment><source>Bash unavailable. Chat, skills and MCP are still available.</source><target state="translated">未找到 Bash。对话、技能与 MCP 仍可用。</target></segment></unit>
+    <unit id="AiAgentNoBash"><segment><source>Bash unavailable. Other tools, skills and MCP are still available.</source><target state="translated">未找到 Bash，其他工具、技能与 MCP 仍可用。</target></segment></unit>
     <unit id="AiAgentMcpSaveFailed"><segment><source>The change applies now but could not be saved. Check your selection when reopening.</source><target state="translated">本次更改已生效，但保存失败。重开时请核对服务选择。</target></segment></unit>
     <unit id="AiAgentMcpSourceUser"><segment><source>User</source><target state="translated">用户配置</target></segment></unit>
     <unit id="AiAgentMcpSourceTeam"><segment><source>Team file</source><target state="translated">团队文件</target></segment></unit>
@@ -4006,9 +4018,9 @@
     <unit id="AiAgentInvalidArguments"><segment><source>Invalid tool arguments.</source><target state="translated">工具参数无效。</target></segment></unit>
     <unit id="FreeHandBuiltIn"><segment><source>Built-in · In-process</source><target state="translated">内置 · 进程内</target></segment></unit>
     <unit id="FreeHandBashRisk"><segment><source>FreeHand sends messages, paths and project instructions to the selected provider. Bash can modify files with your user permissions.</source><target state="translated">FreeHand 会将消息、路径和项目指引发送给所选供应商。Bash 可使用当前用户权限直接修改文件。</target></segment></unit>
-    <unit id="FreeHandFullRisk"><segment><source>Full Access · Bash can modify files as you without asking.</source><target state="translated">完全访问 · Bash 可使用当前用户权限直接修改文件，无需逐次确认。</target></segment></unit>
-    <unit id="FreeHandAskRisk"><segment><source>Bash runs with your user permissions. Review each command before allowing it.</source><target state="translated">Bash 以当前用户权限运行，请逐条核对命令后再允许。</target></segment></unit>
-    <unit id="FreeHandNoBash"><segment><source>Bash was not found. Text chat is available. Octopus will check again on the next turn.</source><target state="translated">未找到 Bash，仍可进行文本对话。下一回合会重新检测。</target></segment></unit>
+    <unit id="FreeHandFullRisk"><segment><source>Full Access · Tools can modify files as you without asking.</source><target state="translated">完全访问 · 工具可使用当前用户权限直接修改文件，无需逐次确认。</target></segment></unit>
+    <unit id="FreeHandAskRisk"><segment><source>Tools run with your permissions. Review each request before allowing it.</source><target state="translated">工具以当前用户权限运行，请逐次核对后再允许。</target></segment></unit>
+    <unit id="FreeHandNoBash"><segment><source>Bash was not found. You can still chat and use other selected tools.</source><target state="translated">未找到 Bash，仍可对话或使用其他已选工具。</target></segment></unit>
     <unit id="FreeHandBashDetail"><segment><source>Foreground · {0} · Timeout {1} s</source><target state="translated">前台执行 · {0} · 超时 {1} 秒</target></segment></unit>
     <unit id="FreeHandAllowOnce"><segment><source>Allow once</source><target state="translated">允许本次</target></segment></unit>
     <unit id="FreeHandRejectOnce"><segment><source>Reject once</source><target state="translated">拒绝本次</target></segment></unit>

@@ -1,4 +1,6 @@
+using System.Collections.Immutable;
 using System.Text.Json;
+using Octopus.InProcessAgents;
 
 // Preserve the public contract consumed by existing FreeHand hosts during the shared-library extraction.
 namespace Octopus.FreeHand;
@@ -22,7 +24,15 @@ public sealed record FreeHandTurn(
     public Action<string>? OnContextOmitted { get; init; }
     public Func<string, string>? SanitizeToolText { get; init; }
     public bool SimulateBash { get; init; }
-    public bool OfficeAvailable { get; init; }
+    public ImmutableHashSet<string> LocalTools { get; init; } = [];
+
+    // Preserve the Office switch for hosts that predate the built-in tool picker.
+    public bool OfficeAvailable
+    {
+        get => LocalTools.Contains(OfficeTool.Name);
+        init => LocalTools = value ? LocalTools.Add(OfficeTool.Name) : LocalTools.Remove(OfficeTool.Name);
+    }
+
     public string? AdditionalInstructions { get; init; }
     public IReadOnlyList<AgentTool> Tools { get; init; } = [];
     public Func<IReadOnlyList<AgentMessage>, string?>? TaskMemory { get; init; }

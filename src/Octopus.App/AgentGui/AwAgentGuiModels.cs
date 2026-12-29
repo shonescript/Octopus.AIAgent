@@ -1,3 +1,4 @@
+using System.Collections.Immutable;
 using System.Collections.ObjectModel;
 using System.Globalization;
 using System.Text;
@@ -13,6 +14,7 @@ using Octopus.App.Localization;
 using Octopus.Core.Agents;
 using Octopus.Core.Common;
 using Octopus.Core.Settings;
+using Octopus.InProcessAgents;
 using Octopus.Remote.Protocol;
 using StreamMark.AwAUI;
 
@@ -4835,6 +4837,18 @@ public sealed partial class AwComposerState : ObservableObject
 
     internal bool IsInProcess => InProcessAgent.IsBuiltIn(AgentId);
 
+    internal ImmutableHashSet<string> SelectedBuiltInTools { get; private set; } = BuiltInTools.DefaultSelection;
+
+    internal void SetBuiltInTool(string name, bool enabled)
+    {
+        if (!IsInProcess || !BuiltInTools.IsReserved(name) || SelectedBuiltInTools.Contains(name) == enabled) return;
+        SelectedBuiltInTools = enabled ? SelectedBuiltInTools.Add(name) : SelectedBuiltInTools.Remove(name);
+        OnPropertyChanged(nameof(SelectedBuiltInTools));
+    }
+
+    internal AwComposerSendPayload CaptureBuiltInSelection(AwComposerSendPayload payload) =>
+        IsInProcess && payload.BuiltInSelection is null ? payload with { BuiltInSelection = SelectedBuiltInTools } : payload;
+
     private bool _inProcessFullAllowed = true;
 
     internal void SetInProcessFullAllowed(bool allowed)
@@ -5996,7 +6010,11 @@ public sealed record AwComposerSendPayload(
     bool KeepsDraft = false,
     // Already part of Text; kept apart to put the tags back when the prompt returns to the composer.
     IReadOnlyList<string>? Skills = null,
-    IReadOnlyList<AwPluginContextMentionReference>? PluginContextMentions = null);
+    IReadOnlyList<AwPluginContextMentionReference>? PluginContextMentions = null)
+{
+    // Capture at submit time. Later picker changes must not grant extra tools to an already queued message.
+    internal ImmutableHashSet<string>? BuiltInSelection { get; init; }
+}
 
 /// <summary>
 /// Root state model for <see cref="AwAgentGuiTabView"/>.
@@ -6483,7 +6501,7 @@ public sealed partial class AwAgentGuiTabState : ObservableObject
     }
 
     public AwQueuedPromptItem EnqueuePrompt(AwComposerSendPayload payload) =>
-        QueuedPrompts.Enqueue(payload);
+        QueuedPrompts.Enqueue(Composer.CaptureBuiltInSelection(payload));
 
     /// <summary>
     /// Enters edit-and-resend mode for a sent user message (#215): saves any unsent composer draft,

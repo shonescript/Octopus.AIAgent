@@ -195,6 +195,8 @@ public sealed class AiAgentLoopTests : IDisposable
     [Theory]
     [InlineData("bash")]
     [InlineData("office")]
+    [InlineData("write_file")]
+    [InlineData("glob")]
     [InlineData("load_skill")]
     [InlineData("unusable tool name")]
     public async Task NamesCannotTakeOverAnotherTool(string name)
@@ -231,6 +233,25 @@ public sealed class AiAgentLoopTests : IDisposable
         });
         Assert.Contains("Denied", server.Requests[1].GetRawText());
         Assert.False(File.Exists(Path.Combine(_root.FullName, "report.docx")));
+    }
+
+    [Theory]
+    [InlineData(FreeHandProtocol.ChatCompletions)]
+    [InlineData(FreeHandProtocol.Responses)]
+    public async Task LocalToolsAreLimitedToTheIntersectionOfSelectionAndDefinition(FreeHandProtocol protocol)
+    {
+        var turn = Turn with { Protocol = protocol, LocalTools = ["read_file", "write_file", "grep"] };
+        var definition = new AiAgentDefinition { AllowedTools = new HashSet<string> { "read_file", "glob" } };
+        var batch = Batch(protocol, ("read", "read_file", """{"path":"README.md"}"""));
+        await using var server = Server(protocol, batch, Reply(protocol, "done"));
+        await new AiAgentLoop(definition).RunAsync(server.Endpoint, null, turn, _host, TestContext.Current.CancellationToken);
+        Assert.Equal("read_file", Assert.Single(_host.Extensions).Tool.Name);
+        Assert.All(server.Requests, body =>
+        {
+            var declaration = Assert.Single(body.GetProperty("tools").EnumerateArray());
+            if (protocol == FreeHandProtocol.ChatCompletions) declaration = declaration.GetProperty("function");
+            Assert.Equal("read_file", declaration.GetProperty("name").GetString());
+        });
     }
 
     [Theory]

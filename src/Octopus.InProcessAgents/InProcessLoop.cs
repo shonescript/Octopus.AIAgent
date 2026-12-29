@@ -36,18 +36,19 @@ public sealed class InProcessLoop(int maxRounds, Func<AgentTool, Func<JsonElemen
         var tools = new Dictionary<string, ValidatedTool>(StringComparer.Ordinal);
         var declarations = new List<AITool>();
         if (turn.BashAvailable) declarations.Add(Bash);
-        if (turn.OfficeAvailable)
+        foreach (var local in BuiltInTools.Local)
         {
-            var office = OfficeTool.Declaration;
-            tools.Add(office.Name, new(office, OfficeTool.Accepts));
-            declarations.Add(AIFunctionFactory.CreateDeclaration(office.Name, office.Description, DeclarationSchema(office.Schema)));
+            var tool = local.Declaration;
+            if (!turn.LocalTools.Contains(tool.Name)) continue;
+            tools.Add(tool.Name, new(tool, local.Accepts));
+            declarations.Add(AIFunctionFactory.CreateDeclaration(tool.Name, tool.Description, DeclarationSchema(tool.Schema)));
         }
         if (prepareTool is not null)
         {
             foreach (var tool in turn.Tools)
             {
                 cancellationToken.ThrowIfCancellationRequested();
-                if (!AgentTool.ValidName(tool.Name) || tool.Name == OfficeTool.Name
+                if (!AgentTool.ValidName(tool.Name) || BuiltInTools.IsReserved(tool.Name)
                     || string.IsNullOrWhiteSpace(tool.Source) || tools.ContainsKey(tool.Name))
                 {
                     throw new InvalidDataException("Invalid, duplicate or reserved tool identity.");

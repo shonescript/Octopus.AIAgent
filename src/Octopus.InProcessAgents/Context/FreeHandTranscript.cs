@@ -68,7 +68,7 @@ internal sealed record TranscriptDocument(int SchemaVersion, string SessionId, L
                 }
                 // History survives changes in tool availability. FreeHand still excludes arbitrary extension calls.
                 else if (pair.Tool is not { } tool || !AgentTool.ValidName(tool.Name) || string.IsNullOrWhiteSpace(tool.Source)
-                    || (!allowTools && (tool.Name != OfficeTool.Name || tool.Source != OfficeTool.Declaration.Source))
+                    || (!allowTools && !BuiltInTools.IsLocal(tool.Name, tool.Source))
                     || tool.Arguments.ValueKind != JsonValueKind.Object || !UniqueKeys(tool.Arguments))
                 {
                     throw new InvalidDataException("Invalid extension tool pair.");

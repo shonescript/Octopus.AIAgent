@@ -60,7 +60,7 @@ public static class OfficeTool
     public static Task<OfficeResult> ExecuteAsync(string workingDirectory, JsonElement arguments, CancellationToken cancellationToken) =>
         Task.Run(() => Execute(workingDirectory, arguments, cancellationToken), cancellationToken);
 
-    private static OfficeResult Execute(string directory, JsonElement arguments, CancellationToken token)
+    internal static OfficeResult Execute(string directory, JsonElement arguments, CancellationToken token)
     {
         var json = false;
         try

@@ -33,6 +33,7 @@ public sealed class AiAgentIntegrationTests
         var request = Function(true, "create", "office", """{"command":["office","create","draft report.docx"]}""");
         await using var server = new LocalSseFixture(request, Reply(true, "created"));
         var (controller, _) = await OpenAsync(host, server, ProviderProtocol.OpenAIChat, worktree.Id, ct);
+        controller.State.Composer.SetBuiltInTool("office", true);
         var turn = controller.SendPromptAsync("draft a report", cancellationToken: ct);
         var card = await CardAsync(controller, turn, ct);
         Assert.Equal("office", card.ToolName);
@@ -43,6 +44,51 @@ public sealed class AiAgentIntegrationTests
         Assert.False(File.Exists(Path.Combine(host.Root, "primary", "draft report.docx")));
         using var document = ZipFile.OpenRead(Path.Combine(worktree.Path, "draft report.docx"));
         Assert.NotNull(document.GetEntry("word/document.xml"));
+    }
+
+    [Fact]
+    public async Task SelectedFileToolsCoexistWithSkillsAndOnlyApprovedWritesReachTheWorktree()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        using var host = await StartAsync(ct);
+        var project = await ProjectAsync(host, ct);
+        var worktree = AddWorktree(host, project);
+        _ = await ResourcesAsync(worktree.Path, ct);
+        const string arguments = """{"path":"report.txt","content":"Approved draft"}""";
+        await using var server = new LocalSseFixture(
+            Function(true, "denied", "write_file", arguments), Reply(true, "declined"),
+            Function(true, "approved", "write_file", arguments), Reply(true, "saved"));
+        var (controller, _) = await OpenAsync(host, server, ProviderProtocol.OpenAIChat, worktree.Id, ct);
+        var composer = controller.State.Composer;
+        Assert.Equal("bash", Assert.Single(composer.SelectedBuiltInTools));
+        composer.SetBuiltInTool("bash", false);
+        composer.SetBuiltInTool("read_file", true);
+        composer.SetBuiltInTool("write_file", true);
+
+        var output = Path.Combine(worktree.Path, "report.txt");
+        var first = controller.SendPromptAsync("save my draft", cancellationToken: ct);
+        var denied = await CardAsync(controller, first, ct);
+        Assert.Equal("write_file", denied.ToolName);
+        Assert.Contains("report.txt", denied.ToolArguments, StringComparison.Ordinal);
+        var tools = Assert.Single(server.Requests).GetProperty("tools").EnumerateArray()
+            .Select(static tool => tool.GetProperty("function").GetProperty("name").GetString()).ToArray();
+        Assert.Contains("read_file", tools);
+        Assert.Contains("write_file", tools);
+        Assert.Contains("load_skill", tools);
+        Assert.DoesNotContain("bash", tools);
+        Assert.DoesNotContain("office", tools);
+        Assert.True(controller.Bridge.TryReject(denied.Id));
+        await first.WaitAsync(TimeSpan.FromSeconds(10), ct);
+        Assert.False(File.Exists(output));
+        Assert.Contains("Denied", server.Requests[1].GetRawText(), StringComparison.Ordinal);
+
+        var second = controller.SendPromptAsync("save the approved draft", cancellationToken: ct);
+        var approved = await CardAsync(controller, second, ct);
+        Assert.False(File.Exists(output));
+        Assert.True(controller.Bridge.TryApprove(approved.Id));
+        await second.WaitAsync(TimeSpan.FromSeconds(10), ct);
+        Assert.Equal("Approved draft", await File.ReadAllTextAsync(output, ct));
+        Assert.False(File.Exists(Path.Combine(project.Path, "report.txt")));
     }
 
     [Theory]

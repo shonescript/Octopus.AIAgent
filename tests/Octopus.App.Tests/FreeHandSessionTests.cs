@@ -85,8 +85,10 @@ public sealed class FreeHandSessionTests
         Assert.False(session.IsConnected);
     }
 
-    [Fact]
-    public async Task FreeHand_host_rejects_an_office_lookalike_and_unregistered_extensions_before_approval()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task FreeHand_host_rejects_unselected_tools_lookalikes_and_unregistered_extensions_before_approval(bool selectOffice)
     {
         var ct = TestContext.Current.CancellationToken;
         using var app = AwTestApp.Fresh();
@@ -94,10 +96,15 @@ public sealed class FreeHandSessionTests
         binding.Approval.DecideAsync = static (_, _, _) => throw new InvalidOperationException("Unexpected approval request.");
         var fixture = new ModelFixture
         {
-            InvokeToolsAsync = static async (turn, host, token) =>
+            InvokeToolsAsync = async (turn, host, token) =>
             {
-                Assert.True(turn.OfficeAvailable);
+                Assert.Equal(selectOffice, turn.OfficeAvailable);
                 var arguments = JsonElement.Parse("""{"command":"office create unexpected.docx"}""");
+                if (!selectOffice)
+                {
+                    await Assert.ThrowsAsync<NotSupportedException>(() =>
+                        host.InvokeToolAsync(new(turn.TurnId, "disabled", OfficeTool.Declaration, arguments), token));
+                }
                 var copy = OfficeTool.Declaration with { };
                 await Assert.ThrowsAsync<NotSupportedException>(() =>
                     host.InvokeToolAsync(new(turn.TurnId, "copy", copy, arguments), token));
@@ -107,7 +114,9 @@ public sealed class FreeHandSessionTests
         };
         await using var session = fixture.CreateSession(app.Paths.Root, binding);
         await session.StartAsync(app.Paths.Root, cancellationToken: ct);
-        await session.PromptAsync("check", cancellationToken: ct);
+        var submission = InProcessSubmission.Create("check", "check", null);
+        if (selectOffice) submission = submission with { BuiltInSelection = ["office"] };
+        await session.SubmitAsync(submission, null, ct);
         Assert.False(File.Exists(Path.Combine(app.Paths.Root, "unexpected.docx")));
     }
 
@@ -243,10 +252,45 @@ public sealed class FreeHandSessionTests
         Assert.Equal("visible", submission.VisibleText);
         Assert.Equal(wire, submission.WirePrompt);
         Assert.Equal([path], submission.SelectedPaths);
+        Assert.Equal("bash", Assert.Single(submission.BuiltInSelection));
         Assert.False(File.Exists(AwMultiAgentTimelineLoader.MemoryPathFor(app.Paths.Root, controller.ItemId)));
         Assert.False(await ((ICollabSessionBridge)controller).DeliverCollabPromptAsync("no", cancellationToken: ct));
         await Assert.ThrowsAsync<NotSupportedException>(() => controller.SwitchAgentAsync("codex", ct));
         Assert.Single(recording.Submissions);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Sending_a_queued_prompt_uses_its_original_tools_even_when_the_selection_was_empty(bool enableRead)
+    {
+        var ct = TestContext.Current.CancellationToken;
+        using var app = AwTestApp.Fresh();
+        using var catalog = new DesktopAgentCatalog(new AgentCatalog(app.Paths), enabled: true);
+        var state = new AwAgentGuiTabState { AgentId = "freehand", WorkingDirectory = app.Paths.Root };
+        var binding = new InProcessBinding("local", null, "tab");
+        var recording = new RecordingSession();
+        var transport = new AwAcpAgentTransport((_, _, _) => Task.FromResult<IAcpSession>(recording));
+        await using var controller = new AwAcpSessionController(state, transport, catalog, itemId: binding.ItemId)
+        {
+            ProjectId = binding.ProjectId,
+            AppDataDirectory = app.Paths.Root,
+            InProcess = binding,
+        };
+        await controller.StartAsync(cancellationToken: ct);
+        state.Composer.SetBuiltInTool("bash", false);
+        state.Composer.SetBuiltInTool("read_file", enableRead);
+        var queued = state.EnqueuePrompt(new("queued", [], "", null, "", PermissionModes.Default, 0, false, false));
+        state.Composer.SetBuiltInTool("read_file", false);
+        state.Composer.SetBuiltInTool("bash", true);
+        state.Composer.SetBuiltInTool("write_file", true);
+
+        await controller.SendQueuedNowAsync(queued.Id, ct);
+
+        var submitted = Assert.Single(recording.Submissions);
+        if (enableRead) Assert.Equal("read_file", Assert.Single(submitted.BuiltInSelection));
+        else Assert.Empty(submitted.BuiltInSelection);
+        Assert.True(state.Composer.SelectedBuiltInTools.SetEquals(["bash", "write_file"]));
     }
 
     [Fact]

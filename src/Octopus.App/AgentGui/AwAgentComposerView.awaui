@@ -17,6 +17,7 @@
 @using Octopus.App.Sidebar
 @using Octopus.Core.Agents
 @using Octopus.Core.Settings
+@using Octopus.InProcessAgents
 
 <div class="@(IsCompact ? "aw-composer-wrap compact" : "aw-composer-wrap")"
      data-slot="agent-composer-view"
@@ -483,6 +484,47 @@
                         </span>
                     }
                 </div>
+
+                @if (State.IsInProcess)
+                {
+                    <Popover Open="@IsToolsPickerOpen" OpenChanged="HandleToolsPickerOpenChanged">
+                        <PopoverTrigger>
+                            <span class="@(IsToolsPickerOpen ? "aw-composer-chip open" : "aw-composer-chip")"
+                                  data-slot="composer-tools-trigger"
+                                  title="@AppLangResources.Get(AppLangResourceKind.BuiltInToolsTitle)">
+                                <Icon Document="@ArcIcons.Wrench" Size="12px" />
+                                <text>@AppLangResources.Format(AppLangResourceKind.BuiltInToolsButton, State.SelectedBuiltInTools.Count)</text>
+                                <Icon Document="@ArcIcons.ChevronDown" Size="11px" />
+                            </span>
+                        </PopoverTrigger>
+                        <PopoverContent Class="@("aw-composer-popover-content")"
+                                        Side="global::AwAUI.Controls.Primitives.Side.Top"
+                                        SideOffset="6f">
+                            <div class="aw-composer-tools" data-slot="composer-tools-popover">
+                                <div class="aw-composer-settings-header">
+                                    <text class="aw-composer-settings-title">@AppLangResources.Get(AppLangResourceKind.BuiltInToolsTitle)</text>
+                                    <text class="aw-composer-settings-desc">@AppLangResources.Get(AppLangResourceKind.BuiltInToolsHint)</text>
+                                </div>
+                                <div class="aw-composer-settings-divider"></div>
+                                @foreach (var name in BuiltInTools.Names)
+                                {
+                                    var tool = name;
+                                    var enabled = State.SelectedBuiltInTools.Contains(tool);
+                                    <div @key="@tool" class="aw-composer-tool-row"
+                                         data-slot="composer-tool-choice" data-tool="@tool"
+                                         data-selected="@(enabled ? "true" : "false")"
+                                         @onclick="@(() => State.SetBuiltInTool(tool, !enabled))">
+                                        <div @onclick="@(e => e.StopPropagation())">
+                                            <AwA.Arc.Checkbox Checked="@enabled" CheckedChanged="@(value => State.SetBuiltInTool(tool, value))" />
+                                        </div>
+                                        <text class="aw-composer-settings-label">@BuiltInToolLabel(tool)</text>
+                                        <text class="aw-composer-tool-name">@tool</text>
+                                    </div>
+                                }
+                            </div>
+                        </PopoverContent>
+                    </Popover>
+                }
 
                 @if (!IsCompact)
                 {
@@ -1178,6 +1220,9 @@
     private bool _isComposerSettingsOpen;
 
     [State]
+    private bool _isToolsPickerOpen;
+
+    [State]
     private bool _isDragOver;
 
     private readonly HashSet<string> _expandedQuoteIds = new(StringComparer.Ordinal);
@@ -1221,11 +1266,35 @@
     private readonly List<CollabMentionReference> _pickedMentions = [];
     private readonly List<AwPluginContextMentionReference> _pickedPluginContextMentions = [];
     private CancellationTokenSource? _pluginContextQueryCts;
-    private string InProcessNotice => AppLangResources.Get(State.InProcessReadOnly ? AppLangResourceKind.FreeHandReadOnly
-        : State.IsAiAgent && State.InProcessBashMissing ? AppLangResourceKind.AiAgentNoBash
-        : State.IsAiAgent ? State.SelectedPermissionId is "bypassPermissions" or PermissionModes.Full ? AppLangResourceKind.AiAgentFullRisk : AppLangResourceKind.AiAgentAskRisk
-        : State.InProcessBashMissing ? AppLangResourceKind.FreeHandNoBash
-        : State.SelectedPermissionId == "bypassPermissions" ? AppLangResourceKind.FreeHandFullRisk : AppLangResourceKind.FreeHandAskRisk);
+
+    private static string BuiltInToolLabel(string tool) => AppLangResources.Get(tool switch
+    {
+        BuiltInTools.Bash => AppLangResourceKind.BuiltInToolBash,
+        "read_file" => AppLangResourceKind.BuiltInToolRead,
+        "write_file" => AppLangResourceKind.BuiltInToolWrite,
+        "edit_file" => AppLangResourceKind.BuiltInToolEdit,
+        "list_directory" => AppLangResourceKind.BuiltInToolList,
+        "glob" => AppLangResourceKind.BuiltInToolGlob,
+        "grep" => AppLangResourceKind.BuiltInToolGrep,
+        OfficeTool.Name => AppLangResourceKind.BuiltInToolOffice,
+        _ => throw new ArgumentOutOfRangeException(nameof(tool)),
+    });
+
+    private string InProcessNotice
+    {
+        get
+        {
+            if (State.InProcessReadOnly) return AppLangResources.Get(AppLangResourceKind.FreeHandReadOnly);
+            if (State.InProcessBashMissing && State.SelectedBuiltInTools.Contains(BuiltInTools.Bash))
+            {
+                return AppLangResources.Get(State.IsAiAgent ? AppLangResourceKind.AiAgentNoBash : AppLangResourceKind.FreeHandNoBash);
+            }
+            var full = State.SelectedPermissionId is "bypassPermissions" or PermissionModes.Full;
+            if (State.IsAiAgent) return AppLangResources.Get(full ? AppLangResourceKind.AiAgentFullRisk : AppLangResourceKind.AiAgentAskRisk);
+            if (State.SelectedBuiltInTools.Count == 0) return AppLangResources.Get(AppLangResourceKind.BuiltInToolsOff);
+            return AppLangResources.Get(full ? AppLangResourceKind.FreeHandFullRisk : AppLangResourceKind.FreeHandAskRisk);
+        }
+    }
 
     private void RestoreBackup() => State.RestoreInProcessBackup?.Invoke();
 
@@ -2542,6 +2611,14 @@
                 return;
             }
 
+            if (IsToolsPickerOpen)
+            {
+                e.PreventDefault();
+                e.StopPropagation();
+                HandleToolsPickerOpenChanged(false);
+                return;
+            }
+
             if (IsComposerSettingsOpen)
             {
                 e.PreventDefault();
@@ -3303,7 +3380,10 @@
             Quotes: quotes,
             RawText: rawText,
             Skills: skills.Count > 0 ? skills : null,
-            PluginContextMentions: activePluginContextMentions.Count > 0 ? activePluginContextMentions : null);
+            PluginContextMentions: activePluginContextMentions.Count > 0 ? activePluginContextMentions : null)
+        {
+            BuiltInSelection = State.IsInProcess ? State.SelectedBuiltInTools : null,
+        };
     }
 
     private void ClearDraftAfterSubmit()
@@ -4300,6 +4380,12 @@
         new("on", AppLangResources.Get(AppLangResourceKind.SettingsPromptSuggestionsOn)),
         new("off", AppLangResources.Get(AppLangResourceKind.SettingsPromptSuggestionsOff)),
     ];
+
+    private void HandleToolsPickerOpenChanged(bool open)
+    {
+        IsToolsPickerOpen = open;
+        Invalidate();
+    }
 
     private void HandleComposerSettingsOpenChanged(bool open)
     {

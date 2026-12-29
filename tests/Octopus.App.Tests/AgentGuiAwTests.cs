@@ -527,6 +527,62 @@ public sealed class AgentGuiAwTests
         Assert.Null(FindBySlot(root, "composer-prompt-suggestion-tab"));
     }
 
+    [Theory]
+    [InlineData("freehand", false)]
+    [InlineData("aiagent", true)]
+    public void Composer_tool_picker_supports_multiple_choices_and_snapshots_the_selection_for_queued_messages(string agent, bool compact)
+    {
+        using var session = AwTestApp.Fresh();
+        var state = new AwComposerState { AgentId = agent, InProcessModelReady = true, InputText = "first" };
+        AwComposerSendPayload? queued = null;
+        AwComposerSendPayload? sent = null;
+        var view = new AwAgentComposerView { State = state, IsCompact = compact, OnEnqueue = p => queued = p, OnSend = p => sent = p };
+        using var mounted = session.MountNode(view, new Size(760, 600));
+        var root = mounted.Root.RootElement;
+        Assert.Equal("bash", Assert.Single(state.SelectedBuiltInTools));
+        ClickElement(mounted, Assert.IsType<Element>(FindBySlot(root, "composer-tools-trigger")));
+        session.PumpFrames(4);
+        var panel = Assert.IsType<Element>(FindBySlot(root, "composer-tools-popover"));
+        var rows = FindAllBySlot(panel, "composer-tool-choice");
+        Assert.Equal(["bash", "read_file", "write_file", "edit_file", "list_directory", "glob", "grep", "office"],
+            rows.Select(row => row.GetAttribute("data-tool")));
+        Assert.Equal("bash", Assert.Single(rows, row => row.GetAttribute("data-selected") == "true").GetAttribute("data-tool"));
+        Assert.All(rows, row => Assert.InRange(row.GetBoundingRect().Height, 28f, 42f));
+        Toggle("read_file");
+        Toggle("office", checkbox: true);
+        Toggle("bash");
+        Assert.True(state.SelectedBuiltInTools.SetEquals(["read_file", "office"]));
+        Assert.True(view.EnqueueCurrentDraft());
+        Assert.NotNull(queued);
+        state.SetBuiltInTool("read_file", false);
+        state.SetBuiltInTool("office", false);
+        state.InputText = "second";
+        Assert.True(view.Submit());
+        Assert.NotNull(sent);
+        Assert.NotNull(sent.BuiltInSelection);
+        Assert.Empty(sent.BuiltInSelection);
+        Assert.NotNull(queued.BuiltInSelection);
+        Assert.True(queued.BuiltInSelection.SetEquals(["read_file", "office"]));
+        Assert.Equal("bash", Assert.Single(new AwComposerState { AgentId = agent }.SelectedBuiltInTools));
+
+        void Toggle(string name, bool checkbox = false)
+        {
+            var row = Assert.Single(FindAllBySlot(root, "composer-tool-choice"), item => item.GetAttribute("data-tool") == name);
+            ClickElement(mounted, checkbox ? row.Children[0] : row);
+            session.PumpFrames(3);
+            Assert.NotNull(FindBySlot(root, "composer-tools-popover"));
+        }
+    }
+
+    [Fact]
+    public void External_agent_composer_does_not_offer_in_process_tools()
+    {
+        using var session = AwTestApp.Fresh();
+        var state = new AwComposerState { AgentId = "claude" };
+        using var mounted = session.MountNode(new AwAgentComposerView { State = state }, new Size(760, 420));
+        Assert.Null(FindBySlot(mounted.Root.RootElement, "composer-tools-trigger"));
+    }
+
     [Fact]
     public void Composer_settings_popover_formats_agent_label_and_renders_native_and_unsupported_states()
     {
