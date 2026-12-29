@@ -58,4 +58,7 @@
     <Project Path="tests/Octopus.Terminal.Tests/Octopus.Terminal.Tests.csproj" />
     <Project Path="tests/Octopus.Updates.Tests/Octopus.Updates.Tests.csproj" />
   </Folder>
+  <Folder Name="/thirdparty/">
+    <Project Path="third_party/officecli/src/officecore/officecore.csproj" />
+  </Folder>
 </Solution>
