@@ -637,6 +637,8 @@
                                       Text="@(markdown.Stream is null ? markdown.Text : null)"
                                       Services="@EffectiveServices"
                                       ImageBaseUri="@MarkdownImageBase"
+                                      FontSize="@AgentChatMarkdownFontSize"
+                                      FontFamily="@AgentChatMarkdownFontFamily"
                                       StreamReveal="@EffectiveReveal"
                                       ShowStreamCaret="false"
                                       IsPaced="@liveMarkdown"
@@ -981,6 +983,18 @@
                     {
                         <text style="font-size: 11.5px; color: var(--arc-success); flex-shrink: 1; min-width: 0; max-width: 55%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;">@approval.ResolutionText</text>
                     }
+                    @if (approval.IsResolved
+                         && approval.Kind == AwApprovalKind.Plan
+                         && (approval.HasPlanMarkdown || approval.PlanSteps.Count > 0)
+                         && OnExpandPlan is not null)
+                    {
+                        <div data-slot="approval-plan-expand-header">
+                            <ArcButton Variant="ButtonVariant.Ghost" Size="ControlSize.Small" OnClick="@(_ => OnExpandPlan?.Invoke(approval))">
+                                <Icon Document="@ArcIcons.Maximize2" Size="11.5px" />
+                                <text style="margin-left: 4px;">@(AppLangResources.CurrentLanguage.StartsWith("zh", StringComparison.OrdinalIgnoreCase) ? "展开" : "Expand")</text>
+                            </ArcButton>
+                        </div>
+                    }
                 </div>
 
                 <AwCollapsibleSection IsExpanded="@(!approval.IsResolved)"
@@ -1000,6 +1014,8 @@
                                 <Markdown Text="@approval.PlanMarkdown"
                                           Services="@EffectiveServices"
                                           ImageBaseUri="@MarkdownImageBase"
+                                          FontSize="@AgentChatMarkdownFontSize"
+                                          FontFamily="@AgentChatMarkdownFontFamily"
                                           OpensLinks="false"
                                           OnReady="RegisterPlanMarkdown"
                                           OnLinkClicked="HandleMarkdownLinkClicked"
@@ -1198,15 +1214,15 @@
                                 @if (approval.HasPlanMarkdown)
                                 {
                                     <CopyButton Text="@approval.PlanMarkdown" Variant="ButtonVariant.Ghost" Size="ControlSize.Small" />
-                                    @if (OnExpandPlan is not null)
-                                    {
-                                        <div data-slot="approval-plan-expand">
-                                            <ArcButton Variant="ButtonVariant.Secondary" Size="ControlSize.Small" OnClick="@(_ => OnExpandPlan?.Invoke(approval))">
-                                                <Icon Document="@ArcIcons.Maximize2" Size="11.5px" />
-                                                <text style="margin-left: 4px;">@(AppLangResources.CurrentLanguage.StartsWith("zh", StringComparison.OrdinalIgnoreCase) ? "展开" : "Expand")</text>
-                                            </ArcButton>
-                                        </div>
-                                    }
+                                }
+                                @if ((approval.HasPlanMarkdown || approval.PlanSteps.Count > 0) && OnExpandPlan is not null)
+                                {
+                                    <div data-slot="approval-plan-expand">
+                                        <ArcButton Variant="ButtonVariant.Secondary" Size="ControlSize.Small" OnClick="@(_ => OnExpandPlan?.Invoke(approval))">
+                                            <Icon Document="@ArcIcons.Maximize2" Size="11.5px" />
+                                            <text style="margin-left: 4px;">@(AppLangResources.CurrentLanguage.StartsWith("zh", StringComparison.OrdinalIgnoreCase) ? "展开" : "Expand")</text>
+                                        </ArcButton>
+                                    </div>
                                 }
                                 <div data-slot="approval-plan-revise-toggle">
                                     <ArcButton Variant="ButtonVariant.Secondary" Size="ControlSize.Small" OnClick="@(_ => HandleTogglePlanRevision(approval))">
@@ -1383,6 +1399,12 @@
     }
 
     private StreamRevealOptions EffectiveReveal => StreamReveal ?? AwMarkdownServicesFactory.CreateStreamRevealOptions();
+
+    private double AgentChatMarkdownFontSize => AwAgentChatTypographyRuntime.Current.MarkdownFontSize;
+
+    private IReadOnlyList<string>? AgentChatMarkdownFontFamily => AwAgentChatTypographyRuntime.Current.MarkdownFontFamilies;
+
+    private void HandleAgentChatTypographyChanged(object? sender, EventArgs e) => Invalidate();
 
     private void HandleMarkdownLinkClicked(LinkClickedEventArgs args) =>
         OnLinkClicked?.Invoke(args.Url);
@@ -1937,6 +1959,7 @@
     protected override void OnMount()
     {
         AwAgentGuiStyles.EnsureRegistered();
+        AwAgentChatTypographyRuntime.Changed += HandleAgentChatTypographyChanged;
         _layoutPassesSinceMount = 0;
         SubscribeRootLayout();
         SyncItemSubscription();
@@ -1949,6 +1972,7 @@
     protected override void OnUnmount()
     {
         SnapshotMarkdownHeights();
+        AwAgentChatTypographyRuntime.Changed -= HandleAgentChatTypographyChanged;
         UnsubscribeRootLayout();
         _contextMenuOpened = false;
         _isContextMenuOpen = false;

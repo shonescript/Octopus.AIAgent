@@ -98,6 +98,7 @@
                                     OnPendingProviderImportHandled="@(() => settingsRuntime.ClearPendingProviderImport())"
                                     OnSignInRequested="OpenAccountSignIn"
                                     OnOpenQrPairingRequested="OpenAccountQrPairing"
+                                    OnRegisterEscapeHandler="@(h => _settingsEscapeHandler = h)"
                                     OnBack="CloseSettings" />
                 }
                 else
@@ -108,6 +109,7 @@
                                     InitialSection="@LocalSettingsSection"
                                     OnSignInRequested="OpenAccountSignIn"
                                     OnOpenQrPairingRequested="OpenAccountQrPairing"
+                                    OnRegisterEscapeHandler="@(h => _settingsEscapeHandler = h)"
                                     OnBack="CloseSettings" />
                 }
             </div>
@@ -230,13 +232,14 @@
                                                         ActiveMode="@BotSubMode"
                                                         SelectedBotId="@EffectiveSelectedBotId"
                                                         SelectedGroupId="@EffectiveSelectedBotGroupId"
+                                                        SelectedGroupThreadId="@EffectiveSelectedBotGroupThreadId"
                                                         OnSelectBot="HandleSelectBot"
                                                         OnSelectGroup="HandleSelectBotGroup"
+                                                        OnSelectGroupThread="HandleSelectBotGroupThread"
                                                         OnSelectChat="HandleSelectBotChat"
                                                         OnNewChat="HandleNewBotChat"
                                                         OnCloseChat="HandleCloseBotChat"
                                                         OnClearChat="HandleClearBotChat"
-                                                        OnNewGroupThread="HandleSelectBotGroup"
                                                         OnOpenCalendar="HandleOpenBotCalendar"
                                                         OnOpenConnectors="HandleOpenBotConnectors"
                                                         OnOpenAuthorizedRoots="HandleOpenBotRoots"
@@ -361,9 +364,11 @@
                             }
                             else if (BotSubMode == "group" && ActiveBotGroup is { } activeGroup)
                             {
-                                <AwBotGroupRoomView Bridge="@Runtime?.BotBridge"
+                                <AwBotGroupRoomView @key="@activeGroup.Id"
+                                                    Bridge="@Runtime?.BotBridge"
                                                     Group="@activeGroup"
                                                     Members="@ResolveBotGroupMembers(activeGroup)"
+                                                    ThreadId="@EffectiveSelectedBotGroupThreadId"
                                                     OnGroupDeleted="HandleDeleteBotGroup"
                                                     OnInspectBot="HandleSelectBot" />
                             }
@@ -666,6 +671,7 @@
                                     <AwBotGroupRightPanelView Bridge="@Runtime?.BotBridge"
                                                               Group="@ActiveBotGroup"
                                                               Members="@(ActiveBotGroup is { } rightGroup ? ResolveBotGroupMembers(rightGroup) : [])"
+                                                              ThreadId="@EffectiveSelectedBotGroupThreadId"
                                                               OnInspectMember="@(member => HandleSelectBot(member.Id))"
                                                               OnGroupDeleted="HandleDeleteBotGroup" />
                                 }
@@ -720,13 +726,14 @@
                                                     ActiveMode="@BotSubMode"
                                                     SelectedBotId="@EffectiveSelectedBotId"
                                                     SelectedGroupId="@EffectiveSelectedBotGroupId"
+                                                    SelectedGroupThreadId="@EffectiveSelectedBotGroupThreadId"
                                                     OnSelectBot="HandleSelectBot"
                                                     OnSelectGroup="HandleSelectBotGroup"
+                                                    OnSelectGroupThread="HandleSelectBotGroupThread"
                                                     OnSelectChat="HandleSelectBotChat"
                                                     OnNewChat="HandleNewBotChat"
                                                     OnCloseChat="HandleCloseBotChat"
                                                     OnClearChat="HandleClearBotChat"
-                                                    OnNewGroupThread="HandleSelectBotGroup"
                                                     OnOpenCalendar="HandleOpenBotCalendar"
                                                     OnOpenConnectors="HandleOpenBotConnectors"
                                                     OnOpenAuthorizedRoots="HandleOpenBotRoots"
@@ -1397,6 +1404,9 @@
     private string _selectedBotGroupId = "";
 
     [State]
+    private string _selectedBotGroupThreadId = "";
+
+    [State]
     private string _activeBotModal = "";
 
     [State]
@@ -1453,6 +1463,7 @@
     private string _activePluginPopoverTitle = string.Empty;
     private bool _activePluginPopoverFromStatusBar;
     private AwPluginDialogRecord? _activePluginDialog;
+    private Func<bool>? _settingsEscapeHandler;
     private AwPluginRuntimeHost? _subscribedPluginHost;
     private int _pluginPopoverVersion;
 
@@ -2067,6 +2078,13 @@
         !string.IsNullOrEmpty(SelectedBotGroupId)
             ? SelectedBotGroupId
             : (EffectiveBotGroups.FirstOrDefault()?.Id ?? string.Empty);
+
+    private string EffectiveSelectedBotGroupThreadId =>
+        Runtime?.BotBridge is { } bridge
+            ? (string.Equals(bridge.SelectedGroupId, EffectiveSelectedBotGroupId, StringComparison.Ordinal)
+                ? (bridge.SelectedGroupThreadId ?? string.Empty)
+                : string.Empty)
+            : SelectedBotGroupThreadId;
 
     private AwBotGroupEntry? ActiveBotGroup =>
         EffectiveBotGroups.FirstOrDefault(g => string.Equals(g.Id, EffectiveSelectedBotGroupId, StringComparison.Ordinal))
@@ -4383,6 +4401,10 @@
                 Runtime?.CloseQrPairing();
                 break;
             case AwShellOverlayKind.Settings:
+                if (_settingsEscapeHandler?.Invoke() == true)
+                {
+                    break;
+                }
                 CloseSettings();
                 break;
             default:
@@ -5213,7 +5235,7 @@
             EntityName: device.Name,
             Subtitle: AwDeviceSwitcherView.LocalizeSubtitle(device),
             InitialColor: device.BackgroundHex,
-            InitialIcon: device.PixelIconId ?? device.LucideIconName,
+            InitialIcon: device.EffectiveBloubIcon ?? device.PixelIconId ?? device.LucideIconName,
             InitialImagePath: device.IconImagePath,
             IsDevice: true));
     }
@@ -5792,8 +5814,18 @@
     private void HandleSelectBotGroup(string groupId)
     {
         SelectedBotGroupId = groupId;
+        SelectedBotGroupThreadId = string.Empty;
         BotSubMode = "group";
         Runtime?.BotBridge?.SelectGroup(groupId);
+        BumpRender();
+    }
+
+    private void HandleSelectBotGroupThread(string groupId, string? threadId)
+    {
+        SelectedBotGroupId = groupId;
+        SelectedBotGroupThreadId = threadId ?? string.Empty;
+        BotSubMode = "group";
+        Runtime?.BotBridge?.SelectGroup(groupId, threadId);
         BumpRender();
     }
 
@@ -6054,6 +6086,7 @@
         if (string.Equals(SelectedBotGroupId, groupId, StringComparison.Ordinal))
         {
             SelectedBotGroupId = string.Empty;
+            SelectedBotGroupThreadId = string.Empty;
             if (string.Equals(BotSubMode, "group", StringComparison.Ordinal))
             {
                 BotSubMode = "bot";
@@ -6138,29 +6171,9 @@
 
     private void HandleToggleBotChannel(AwBotChannelEntry entry, bool enabled)
     {
-        if (SelectedBot is { } remote && AwBotUiHelpers.IsRemote(remote) && Runtime?.BotBridge is { } host)
+        if (SelectedBot is { } bot && Runtime?.BotBridge is { } bridge)
         {
-            _ = host.UpdateChannelAsync(remote.Id, entry.Id, target => target.Enabled = enabled);
-        }
-        else if (SelectedBot is { } bot && Runtime?.BotBridge is { } bridge)
-        {
-            var changed = bridge.BotService.MutateChannels(bot.Id, channels =>
-            {
-                var target = channels.FirstOrDefault(c => string.Equals(c.Id, entry.Id, StringComparison.Ordinal));
-                if (target is null || target.Enabled == enabled)
-                {
-                    return false;
-                }
-
-                target.Enabled = enabled;
-                return true;
-            });
-
-            if (changed)
-            {
-                bridge.BotStore.Flush();
-                bridge.PassiveSync();
-            }
+            _ = bridge.UpdateChannelAsync(bot.Id, entry.Id, target => target.Enabled = enabled, restartRuntime: true);
         }
         else
         {
@@ -6186,20 +6199,9 @@
 
     private void HandleDeleteBotChannel(AwBotChannelEntry entry)
     {
-        if (SelectedBot is { } remote && AwBotUiHelpers.IsRemote(remote) && Runtime?.BotBridge is { } host)
+        if (SelectedBot is { } bot && Runtime?.BotBridge is { } bridge)
         {
-            _ = host.DeleteChannelAsync(remote.Id, entry.Id);
-        }
-        else if (SelectedBot is { } bot && Runtime?.BotBridge is { } bridge)
-        {
-            var changed = bridge.BotService.MutateChannels(bot.Id, channels =>
-                channels.RemoveAll(c => string.Equals(c.Id, entry.Id, StringComparison.Ordinal)) > 0);
-
-            if (changed)
-            {
-                bridge.BotStore.Flush();
-                bridge.PassiveSync();
-            }
+            _ = bridge.DeleteChannelAsync(bot.Id, entry.Id);
         }
         else
         {
@@ -6717,7 +6719,8 @@
                 Group: bot.Group,
                 BackendRef: bot.BackendRef,
                 LookAroundEnabled: bot.LookAroundEnabled,
-                TidyUpMemoryEnabled: bot.TidyUpMemoryEnabled));
+                TidyUpMemoryEnabled: bot.TidyUpMemoryEnabled,
+                Icon: effectiveIcon));
 
             if (!string.IsNullOrWhiteSpace(effectiveIcon)
                 && !string.Equals(persisted.Icon, effectiveIcon, StringComparison.Ordinal))
@@ -6780,6 +6783,7 @@
         }
 
         SelectedBotGroupId = selectedId;
+        SelectedBotGroupThreadId = string.Empty;
         BotSubMode = "group";
         ActiveBotModal = "";
         BumpRender();
@@ -6841,7 +6845,7 @@
             LocalBotChannels.Add(entry);
         }
 
-        ActiveBotModal = "";
+        // Keep Step 4 (pairing code / QR) open until the user clicks Done/Close (#540).
         BumpRender();
     }
 

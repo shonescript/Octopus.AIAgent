@@ -49,6 +49,7 @@ internal static class Program
 
         _ = AwCrashLog.Install();
         _ = AwCrashLog.InstallStderrMirror();
+        using var unixSignalGuard = AwUnixSignalGuard.Install();
         AwCrashLog.RecordBreadcrumb("main:enter");
 
         AwSingleInstanceGuard? instanceGuard = null;
@@ -80,7 +81,13 @@ internal static class Program
                 options.MaxRasterImageCacheBytes = 16 * MiB;
                 options.MaxGlyphCacheBytes = 4 * MiB;
             })
-            .ConfigureFonts(fonts => fonts.UseArcFonts())
+            .ConfigureFonts(fonts =>
+            {
+                fonts.UseArcFonts();
+                Appearance.AwUiTypography.RegisterSystemCjkFallback(
+                    fonts,
+                    AwPlatformRegistration.GetPreferredCjkFontFamilies());
+            })
             .UseMedia()
             .UseWebView()
             .UseAppId("dev.octopus.desktop")

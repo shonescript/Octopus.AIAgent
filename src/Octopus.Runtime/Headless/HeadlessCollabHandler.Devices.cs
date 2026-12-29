@@ -23,6 +23,7 @@ public sealed partial class HeadlessCollabHandler
 
     public void Dispose()
     {
+        _snapshots?.Dispose();
         _lifetime.Cancel();
         _lifetime.Dispose();
     }
@@ -251,7 +252,10 @@ public sealed partial class HeadlessCollabHandler
         long seq;
         lock (_gate)
         {
-            _tasks[taskId] = new TrackedTask(taskId, threadId, created.Id, callerItemId, workspace.Id, device.DeviceId);
+            _tasks[taskId] = new TrackedTask(taskId, threadId, created.Id, callerItemId, workspace.Id, device.DeviceId)
+            {
+                UpdatedSeq = ++_nextSeq,
+            };
             _autoFetch[created.Id] = autoFetch;
             seq = RecordEventLocked(
                 kind: "delegate_task",
@@ -355,7 +359,7 @@ public sealed partial class HeadlessCollabHandler
         });
     }
 
-    private async Task<JsonObject> ReadDeviceSessionAsync(string deviceId, string itemId, int maxTurns, CancellationToken ct)
+    private async Task<JsonObject> ReadDeviceSessionAsync(string deviceId, string itemId, int maxTurns, int? maxChars, CancellationToken ct)
     {
         if (_devices is null) return Error("Other computers are not available here.");
         AcpSnapshotMessage snapshot;
@@ -372,9 +376,11 @@ public sealed partial class HeadlessCollabHandler
         var summary = new StringBuilder();
         foreach (var entry in snapshot.Entries
             .Where(static e => e.Kind is AcpEntryKinds.User or AcpEntryKinds.Assistant && !string.IsNullOrWhiteSpace(e.Text))
-            .TakeLast(Math.Max(1, maxTurns) * 2))
+            .TakeLast(maxTurns * 2))
         {
-            summary.Append(entry.Kind == AcpEntryKinds.User ? "User: " : "Assistant: ").AppendLine(entry.Text!.Trim());
+            var text = entry.Text!.Trim();
+            summary.Append(entry.Kind == AcpEntryKinds.User ? "User: " : "Assistant: ")
+                .AppendLine(maxChars is int limit ? ICollabSessionBridge.LimitMessage(text, limit) : text);
         }
         return Ok(new JsonObject
         {

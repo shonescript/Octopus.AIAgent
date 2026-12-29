@@ -1,31 +1,43 @@
+using System.Buffers;
 using System.Net;
 using System.Net.Sockets;
 using System.Net.WebSockets;
 using System.Security.Cryptography;
 using System.Text;
+using System.Text.Json;
+using System.Text.Json.Nodes;
 using Octopus.Core.Agents;
 
 namespace Octopus.Agents.Providers;
 
-/// <summary>Process-local model API only. There is deliberately no management API, request journal or telemetry.</summary>
+/// <summary>Process-local model API only. Supports single-provider leases and unified multi-provider model routing.</summary>
 public sealed class ProviderGateway : IDisposable
 {
     private readonly IModelProviderService _providers;
+    private readonly Func<ICoWorkProviderBridge?>? _coworkFactory;
+    private readonly Func<ITeamProviderBridge?>? _teamBridgeFactory;
 
-    public ProviderGateway(IModelProviderService providers)
+    public ProviderGateway(
+        IModelProviderService providers,
+        Func<ICoWorkProviderBridge?>? coworkFactory = null,
+        Func<ITeamProviderBridge?>? teamBridgeFactory = null)
     {
         _providers = providers;
+        _coworkFactory = coworkFactory;
+        _teamBridgeFactory = teamBridgeFactory;
         providers.Changed += OnProvidersChanged;
     }
 
     // The route and its lifetime are captured together. Only an inherited session has a parent;
     // two explicit launches of the very same provider are still independent authorizations.
-    private sealed class Registration(ProviderRoute route, string? parent) : IDisposable
+    private sealed class Registration(ProviderRoute route, string? parent, string? sharedKey = null) : IDisposable
     {
         private readonly CancellationTokenSource _lifetime = new();
         private CancellationTokenSource? _sockets;
         public ProviderRoute Route { get; private set; } = route;
         public string? Parent { get; private set; } = parent;
+        public string? SharedKey { get; } = sharedKey;
+        public int RefCount { get; set; } = 1;
 
         public CancellationToken Lifetime(bool socket) => socket
             ? (_sockets ??= CancellationTokenSource.CreateLinkedTokenSource(_lifetime.Token)).Token
@@ -59,9 +71,19 @@ public sealed class ProviderGateway : IDisposable
         {
             foreach (var (id, entry) in _routes)
             {
-                var current = _providers.Find(entry.Route.ProviderId);
-                if (current is not { Enabled: true } || current.Protocol != entry.Route.Protocol)
+                if (entry.Route.IsUnifiedPool)
                 {
+                    continue;
+                }
+                var current = _providers.Find(entry.Route.ProviderId);
+                if (current is not { Enabled: true } || !current.SupportsProtocol(entry.Route.Protocol))
+                {
+                    if (entry.SharedKey is not null
+                        && _sharedTokens.TryGetValue(entry.SharedKey, out var shared)
+                        && shared.Fingerprint == id)
+                    {
+                        _sharedTokens.Remove(entry.SharedKey);
+                    }
                     _routes[id] = new Registration(entry.Route, entry.Parent);
                     entry.Dispose();
                 }
@@ -71,6 +93,7 @@ public sealed class ProviderGateway : IDisposable
 
     private readonly Lock _gate = new();
     private readonly Dictionary<string, Registration> _routes = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, (string Fingerprint, string Token)> _sharedTokens = new(StringComparer.Ordinal);
     private readonly CancellationTokenSource _stop = new();
     private readonly HttpClient _http = new(new SocketsHttpHandler
     {
@@ -130,10 +153,9 @@ public sealed class ProviderGateway : IDisposable
     internal string ClientUrl(ProviderProtocol protocol) => RootUrl +
         (protocol is ProviderProtocol.OpenAIChat or ProviderProtocol.OpenAIResponses ? "/v1" : "");
 
-    internal ProviderSessionLease Open(ModelProviderRecord provider, string? parent = null)
+    internal ProviderSessionLease Open(ModelProviderRecord provider, string? parent = null, string? sharedKey = null)
     {
         Start();
-        var token = NewToken();
         var route = new ProviderRoute(provider.Id, provider.Protocol);
         lock (_gate)
         {
@@ -142,9 +164,60 @@ public sealed class ProviderGateway : IDisposable
             {
                 throw new InvalidOperationException("The agent takeover changed during launch. Retry the launch.");
             }
-            _routes.Add(Fingerprint(token), new Registration(route, parent));
+            if (sharedKey is not null
+                && _sharedTokens.TryGetValue(sharedKey, out var shared)
+                && _routes.TryGetValue(shared.Fingerprint, out var existing)
+                && existing.Route == route
+                && existing.Parent == parent)
+            {
+                existing.RefCount++;
+                return new ProviderSessionLease(this, shared.Token, isShared: true);
+            }
+            var token = NewToken();
+            var fp = Fingerprint(token);
+            _routes.Add(fp, new Registration(route, parent, sharedKey));
+            if (sharedKey is not null)
+            {
+                _sharedTokens[sharedKey] = (fp, token);
+            }
+            return new ProviderSessionLease(this, token, isShared: sharedKey is not null);
         }
-        return new ProviderSessionLease(this, token);
+    }
+
+    internal ProviderSessionLease OpenPool(
+        ProviderProtocol protocol,
+        string? defaultProviderId = null,
+        IReadOnlyList<string>? allowedProviderIds = null,
+        string? parent = null,
+        string? sharedKey = null)
+    {
+        Start();
+        var route = new ProviderRoute(defaultProviderId ?? "", protocol, IsUnifiedPool: true, AllowedProviderIds: allowedProviderIds);
+        lock (_gate)
+        {
+            ObjectDisposedException.ThrowIf(_disposed, this);
+            if (parent is not null && (!_routes.TryGetValue(parent, out var binding) || !binding.Route.IsUnifiedPool || binding.Route.Protocol != protocol))
+            {
+                throw new InvalidOperationException("The agent takeover changed during launch. Retry the launch.");
+            }
+            if (sharedKey is not null
+                && _sharedTokens.TryGetValue(sharedKey, out var shared)
+                && _routes.TryGetValue(shared.Fingerprint, out var existing)
+                && existing.Route == route
+                && existing.Parent == parent)
+            {
+                existing.RefCount++;
+                return new ProviderSessionLease(this, shared.Token, isShared: true);
+            }
+            var token = NewToken();
+            var fp = Fingerprint(token);
+            _routes.Add(fp, new Registration(route, parent, sharedKey));
+            if (sharedKey is not null)
+            {
+                _sharedTokens[sharedKey] = (fp, token);
+            }
+            return new ProviderSessionLease(this, token, isShared: sharedKey is not null);
+        }
     }
 
     internal void Bind(string fingerprint, ProviderRoute route)
@@ -165,16 +238,50 @@ public sealed class ProviderGateway : IDisposable
         }
     }
 
+    internal void Release(string fingerprint)
+    {
+        lock (_gate)
+        {
+            if (!_routes.TryGetValue(fingerprint, out var entry)) return;
+            if (entry.RefCount > 1)
+            {
+                entry.RefCount--;
+                return;
+            }
+            _routes.Remove(fingerprint);
+            RemoveSharedTokenLocked(entry, fingerprint);
+            entry.Dispose();
+        }
+    }
+
     internal void Revoke(string fingerprint, bool includeFollowers = false)
     {
         lock (_gate)
         {
-            if (_routes.Remove(fingerprint, out var entry)) entry.Dispose();
+            if (_routes.Remove(fingerprint, out var entry))
+            {
+                RemoveSharedTokenLocked(entry, fingerprint);
+                entry.Dispose();
+            }
             if (!includeFollowers) return;
             foreach (var (id, child) in _routes)
             {
-                if (child.Parent == fingerprint && _routes.Remove(id)) child.Dispose();
+                if (child.Parent == fingerprint && _routes.Remove(id))
+                {
+                    RemoveSharedTokenLocked(child, id);
+                    child.Dispose();
+                }
             }
+        }
+    }
+
+    private void RemoveSharedTokenLocked(Registration entry, string fingerprint)
+    {
+        if (entry.SharedKey is not null
+            && _sharedTokens.TryGetValue(entry.SharedKey, out var shared)
+            && shared.Fingerprint == fingerprint)
+        {
+            _sharedTokens.Remove(entry.SharedKey);
         }
     }
 
@@ -195,6 +302,54 @@ public sealed class ProviderGateway : IDisposable
             current.Retarget(next.Route, next.Parent);
             return true;
         }
+    }
+
+    /// <summary>Builds the aggregated enabled model catalog exposed by the unified local gateway for <paramref name="protocol"/>.</summary>
+    internal List<ManagedModelSpec> BuildPoolModels(ProviderProtocol protocol, IReadOnlyList<string>? allowedProviderIds = null)
+    {
+        var route = new ProviderRoute("", protocol, IsUnifiedPool: true, AllowedProviderIds: allowedProviderIds);
+        var result = new List<ManagedModelSpec>();
+        var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
+        foreach (var provider in _providers.ListProviders())
+        {
+            if (!provider.Enabled || !provider.SupportsProtocol(protocol) || !route.AllowsProvider(provider.Id))
+            {
+                continue;
+            }
+
+            if (TeamProviderIds.IsTeamProvider(provider.Id))
+            {
+                continue;
+            }
+
+            var providerLabel = string.IsNullOrWhiteSpace(provider.Name) ? provider.Id : provider.Name.Trim();
+            foreach (var model in provider.Models)
+            {
+                if (!model.Enabled || string.IsNullOrWhiteSpace(model.Id) || !model.SupportsProtocol(protocol))
+                {
+                    continue;
+                }
+
+                var routedId = AgentBackendRefs.FormatRoutedModel(provider.Id, model.Id);
+                if (!seen.Add(routedId))
+                {
+                    continue;
+                }
+
+                result.Add(new ManagedModelSpec
+                {
+                    Id = routedId,
+                    DisplayName = $"{model.EffectiveLabel} · {providerLabel}",
+                    Enabled = true,
+                    Tier = model.Tier,
+                    SupportedEfforts = model.SupportedEfforts is { Count: > 0 } ? [.. model.SupportedEfforts] : null,
+                    ContextWindow = model.ContextWindow,
+                });
+            }
+        }
+
+        return result;
     }
 
     private (ProviderRoute Route, CancellationToken Lifetime)? Snapshot(string fingerprint, bool socket)
@@ -241,38 +396,114 @@ public sealed class ProviderGateway : IDisposable
             }
             using var requestLifetime = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, lifetime);
             cancellationToken = requestLifetime.Token;
-            var provider = _providers.Find(route.ProviderId);
-            if (provider is not { Enabled: true } || provider.Protocol != route.Protocol || !ProviderRoute.TryGetOrigin(provider, out var origin)
-                || origin is null || (origin.IsLoopback && origin.Port == Port))
+
+            var rawPath = incoming.RawUrl?.Split('?')[0] ?? "";
+
+            // Unified pool GET /models returns the aggregated catalog directly without hitting a single upstream.
+            if (route.IsUnifiedPool
+                && !incoming.IsWebSocketRequest
+                && string.Equals(incoming.HttpMethod, "GET", StringComparison.OrdinalIgnoreCase)
+                && IsModelsListPath(rawPath, route.Protocol))
+            {
+                await WriteAggregatedModelsAsync(response, route, cancellationToken).ConfigureAwait(false);
+                return;
+            }
+
+            byte[]? bufferedBody = null;
+            var effectivePath = rawPath;
+            ModelProviderRecord? resolvedProvider;
+
+            if (route.IsUnifiedPool)
+            {
+                if (incoming.HasEntityBody && !incoming.IsWebSocketRequest)
+                {
+                    using var ms = new MemoryStream();
+                    await incoming.InputStream.CopyToAsync(ms, cancellationToken).ConfigureAwait(false);
+                    bufferedBody = ms.ToArray();
+                }
+
+                (resolvedProvider, bufferedBody, effectivePath) = ResolveUnifiedTarget(route, rawPath, bufferedBody);
+            }
+            else
+            {
+                resolvedProvider = _providers.Find(route.ProviderId);
+            }
+
+            if (resolvedProvider is not { Enabled: true } || !resolvedProvider.SupportsProtocol(route.Protocol))
             {
                 await ErrorAsync(response, 403, "Provider unavailable.", cancellationToken).ConfigureAwait(false);
                 return;
             }
+
+            var projected = resolvedProvider.WithProtocolView(route.Protocol);
+            string? key;
+            Uri? origin;
+
+            if (CoWorkProviderIds.IsCoWorkProvider(projected.Id))
+            {
+                var bridge = _coworkFactory?.Invoke();
+                var runtime = bridge is null ? null : await bridge.ResolveRuntimeEndpointAsync(route.Protocol, cancellationToken).ConfigureAwait(false);
+                if (runtime is null || !Uri.TryCreate(runtime.BaseUrl, UriKind.Absolute, out origin))
+                {
+                    await ErrorAsync(response, 503, "CoWork provider unavailable.", cancellationToken).ConfigureAwait(false);
+                    return;
+                }
+                projected.BaseUrl = runtime.BaseUrl;
+                key = runtime.LocalApiKey;
+            }
+            else if (TeamProviderIds.TryParse(projected.Id, out var teamId, out _))
+            {
+                var bridge = _teamBridgeFactory?.Invoke();
+                var runtime = bridge is null ? null : await bridge.ResolveRuntimeEndpointAsync(teamId, route.Protocol, cancellationToken).ConfigureAwait(false);
+                if (runtime is null || !Uri.TryCreate(runtime.BaseUrl, UriKind.Absolute, out origin))
+                {
+                    await ErrorAsync(response, 503, "Team provider unavailable.", cancellationToken).ConfigureAwait(false);
+                    return;
+                }
+                projected.BaseUrl = runtime.BaseUrl;
+                key = runtime.LocalApiKey;
+            }
+            else
+            {
+                if (!ProviderRoute.TryGetOrigin(projected, out origin) || origin is null || (origin.IsLoopback && origin.Port == Port))
+                {
+                    await ErrorAsync(response, 403, "Provider unavailable.", cancellationToken).ConfigureAwait(false);
+                    return;
+                }
+
+                key = await _providers.ReadSecretAsync(projected.Id, cancellationToken).ConfigureAwait(false);
+                var latest = _providers.Find(projected.Id);
+                if (latest is not { Enabled: true } || !latest.SupportsProtocol(route.Protocol)
+                    || latest.WithProtocolView(route.Protocol).BaseUrl != projected.BaseUrl)
+                {
+                    await ErrorAsync(response, 503, "Provider changed. Retry this request.", cancellationToken).ConfigureAwait(false);
+                    return;
+                }
+                if (string.IsNullOrWhiteSpace(key) && !origin.IsLoopback)
+                {
+                    await ErrorAsync(response, 503, "Provider credential unavailable.", cancellationToken).ConfigureAwait(false);
+                    return;
+                }
+            }
+
             // Never forward a Gemini SDK's local ?key=, even when the client also sent a header.
             var query = string.Join('&', incoming.QueryString.AllKeys.OfType<string>()
-                .Where(static key => key.ToLowerInvariant() is "alt" or "beta" or "page" or "limit" or "pagetoken" or "pagesize"
+                .Where(static keyName => keyName.ToLowerInvariant() is "alt" or "beta" or "page" or "limit" or "pagetoken" or "pagesize"
                     or "before_id" or "after_id" or "api-version" or "client_version")
-                .Select(key => $"{Uri.EscapeDataString(key)}={Uri.EscapeDataString(incoming.QueryString[key] ?? "")}"));
-            var target = route.Target(origin, incoming.HttpMethod, incoming.RawUrl?.Split('?')[0] ?? "", query, incoming.IsWebSocketRequest);
+                .Select(keyName => $"{Uri.EscapeDataString(keyName)}={Uri.EscapeDataString(incoming.QueryString[keyName] ?? "")}"));
+            var target = route.Target(origin, incoming.HttpMethod, effectivePath, query, incoming.IsWebSocketRequest);
             if (target is null)
             {
                 await ErrorAsync(response, 404, "Unsupported model API.", cancellationToken).ConfigureAwait(false);
                 return;
             }
-            var key = await _providers.ReadSecretAsync(provider.Id, cancellationToken).ConfigureAwait(false);
-            var latest = _providers.Find(provider.Id);
-            if (latest is not { Enabled: true } || latest.BaseUrl != provider.BaseUrl || latest.Protocol != route.Protocol)
-            {
-                await ErrorAsync(response, 503, "Provider changed. Retry this request.", cancellationToken).ConfigureAwait(false);
-                return;
-            }
-            if (string.IsNullOrWhiteSpace(key) && !origin.IsLoopback)
-            {
-                await ErrorAsync(response, 503, "Provider credential unavailable.", cancellationToken).ConfigureAwait(false);
-                return;
-            }
+
             using var outbound = new HttpRequestMessage(new HttpMethod(incoming.HttpMethod), target);
-            if (incoming.HasEntityBody)
+            if (bufferedBody is not null)
+            {
+                outbound.Content = new ByteArrayContent(bufferedBody);
+            }
+            else if (incoming.HasEntityBody)
             {
                 outbound.Content = new StreamContent(incoming.InputStream);
                 if (incoming.ContentLength64 >= 0) outbound.Content.Headers.ContentLength = incoming.ContentLength64;
@@ -285,7 +516,7 @@ public sealed class ProviderGateway : IDisposable
                     outbound.Content?.Headers.TryAddWithoutValidation(name, incoming.Headers[name]);
                 }
             }
-            ProviderRoute.Authenticate(outbound, provider, key);
+            ProviderRoute.Authenticate(outbound, projected, key);
             if (incoming.IsWebSocketRequest)
             {
                 using var upstream = new ClientWebSocket();
@@ -340,6 +571,179 @@ public sealed class ProviderGateway : IDisposable
         }
     }
 
+    private (ModelProviderRecord? Provider, byte[]? RewrittenBody, string EffectivePath) ResolveUnifiedTarget(
+        ProviderRoute route,
+        string rawPath,
+        byte[]? body)
+    {
+        var eligible = _providers.ListProviders()
+            .Where(p => p.Enabled && p.SupportsProtocol(route.Protocol) && route.AllowsProvider(p.Id) && !TeamProviderIds.IsTeamProvider(p.Id))
+            .ToList();
+
+        if (eligible.Count == 0)
+        {
+            return (null, body, rawPath);
+        }
+
+        // 1. Gemini path-based model routing (/v1beta/models/<provider>~<model>:generateContent or bare <model>)
+        if (route.Protocol is ProviderProtocol.Gemini or ProviderProtocol.GeminiOfficialKey)
+        {
+            var marker = "/models/";
+            var idx = rawPath.IndexOf(marker, StringComparison.Ordinal);
+            if (idx >= 0)
+            {
+                var rest = rawPath[(idx + marker.Length)..];
+                var colon = rest.IndexOf(':');
+                var modelToken = colon > 0 ? rest[..colon] : rest;
+                var suffix = colon > 0 ? rest[colon..] : "";
+                var sep = modelToken.IndexOf('~');
+                if (sep > 0 && sep < modelToken.Length - 1)
+                {
+                    var pid = modelToken[..sep];
+                    var upstreamModel = modelToken[(sep + 1)..];
+                    var byPrefix = eligible.FirstOrDefault(p => string.Equals(p.Id, pid, StringComparison.OrdinalIgnoreCase));
+                    if (byPrefix is not null)
+                    {
+                        var rewrittenPath = rawPath[..(idx + marker.Length)] + upstreamModel + suffix;
+                        return (byPrefix, body, rewrittenPath);
+                    }
+                }
+
+                var byModel = FindProviderOwningModel(eligible, route.ProviderId, modelToken, route.Protocol);
+                return (byModel, body, rawPath);
+            }
+        }
+
+        // 2. JSON body "model" field routing (Anthropic, OpenAI Chat, OpenAI Responses)
+        if (body is { Length: > 0 })
+        {
+            try
+            {
+                var node = JsonNode.Parse(body);
+                if (node is JsonObject obj && obj["model"]?.GetValueKind() == JsonValueKind.String)
+                {
+                    var requestedModel = obj["model"]!.GetValue<string>();
+                    if (AgentBackendRefs.TrySplitRoutedModel(requestedModel, out var candidatePid, out var upstreamModel))
+                    {
+                        var byPrefix = eligible.FirstOrDefault(p => string.Equals(p.Id, candidatePid, StringComparison.OrdinalIgnoreCase));
+                        if (byPrefix is not null)
+                        {
+                            obj["model"] = upstreamModel;
+                            var rewritten = Encoding.UTF8.GetBytes(obj.ToJsonString());
+                            return (byPrefix, rewritten, rawPath);
+                        }
+                    }
+
+                    var matched = FindProviderOwningModel(eligible, route.ProviderId, requestedModel, route.Protocol);
+                    return (matched, body, rawPath);
+                }
+            }
+            catch (JsonException)
+            {
+            }
+        }
+
+        var fallback = !string.IsNullOrWhiteSpace(route.ProviderId)
+            ? eligible.FirstOrDefault(p => string.Equals(p.Id, route.ProviderId, StringComparison.OrdinalIgnoreCase)) ?? eligible[0]
+            : eligible[0];
+        return (fallback, body, rawPath);
+    }
+
+    private static ModelProviderRecord FindProviderOwningModel(
+        List<ModelProviderRecord> eligible,
+        string defaultProviderId,
+        string modelId,
+        ProviderProtocol protocol)
+    {
+        if (!string.IsNullOrWhiteSpace(defaultProviderId))
+        {
+            var preferred = eligible.FirstOrDefault(p => string.Equals(p.Id, defaultProviderId, StringComparison.OrdinalIgnoreCase));
+            if (preferred is not null && preferred.Models.Any(m => m.Enabled && m.SupportsProtocol(protocol) && string.Equals(m.Id, modelId, StringComparison.OrdinalIgnoreCase)))
+            {
+                return preferred;
+            }
+        }
+
+        var owner = eligible.FirstOrDefault(p =>
+            p.Models.Any(m => m.Enabled && m.SupportsProtocol(protocol) && string.Equals(m.Id, modelId, StringComparison.OrdinalIgnoreCase)));
+        if (owner is not null)
+        {
+            return owner;
+        }
+
+        if (!string.IsNullOrWhiteSpace(defaultProviderId))
+        {
+            var preferred = eligible.FirstOrDefault(p => string.Equals(p.Id, defaultProviderId, StringComparison.OrdinalIgnoreCase));
+            if (preferred is not null)
+            {
+                return preferred;
+            }
+        }
+
+        return eligible[0];
+    }
+
+    private static bool IsModelsListPath(string path, ProviderProtocol protocol)
+    {
+        var trimmed = path.TrimEnd('/');
+        if (protocol is ProviderProtocol.Gemini or ProviderProtocol.GeminiOfficialKey)
+        {
+            return trimmed is "/v1beta/models" or "/models";
+        }
+
+        return trimmed is "/v1/models" or "/models";
+    }
+
+    private async Task WriteAggregatedModelsAsync(HttpListenerResponse response, ProviderRoute route, CancellationToken cancellationToken)
+    {
+        var models = BuildPoolModels(route.Protocol, route.AllowedProviderIds);
+        var buffer = new ArrayBufferWriter<byte>(512);
+        using (var writer = new Utf8JsonWriter(buffer))
+        {
+            writer.WriteStartObject();
+            if (route.Protocol is ProviderProtocol.Gemini or ProviderProtocol.GeminiOfficialKey)
+            {
+                writer.WritePropertyName("models");
+                writer.WriteStartArray();
+                foreach (var model in models)
+                {
+                    var geminiName = model.Id.Replace('/', '~');
+                    writer.WriteStartObject();
+                    writer.WriteString("name", "models/" + geminiName);
+                    writer.WriteString("displayName", model.EffectiveLabel);
+                    writer.WriteEndObject();
+                }
+                writer.WriteEndArray();
+            }
+            else
+            {
+                writer.WriteString("object", "list");
+                writer.WritePropertyName("data");
+                writer.WriteStartArray();
+                foreach (var model in models)
+                {
+                    writer.WriteStartObject();
+                    writer.WriteString("id", model.Id);
+                    writer.WriteString("object", "model");
+                    writer.WriteString("display_name", model.EffectiveLabel);
+                    if (model.ContextWindow is > 0)
+                    {
+                        writer.WriteNumber("context_length", model.ContextWindow.Value);
+                    }
+                    writer.WriteEndObject();
+                }
+                writer.WriteEndArray();
+            }
+            writer.WriteEndObject();
+        }
+
+        var bytes = buffer.WrittenSpan.ToArray();
+        response.StatusCode = 200;
+        response.ContentType = "application/json; charset=utf-8";
+        response.ContentLength64 = bytes.Length;
+        await response.OutputStream.WriteAsync(bytes, cancellationToken).ConfigureAwait(false);
+    }
+
     private static async Task PumpAsync(WebSocket input, WebSocket output, CancellationToken cancellationToken)
     {
         var buffer = new Memory<byte>(new byte[16384]);
@@ -388,12 +792,15 @@ public sealed class ProviderGateway : IDisposable
 public sealed class ProviderSessionLease : IDisposable
 {
     private readonly ProviderGateway _gateway;
+    private readonly bool _isShared;
+    private int _disposed;
     internal string Token { get; }
     public string? CurrentProviderId => _gateway.CurrentProviderId(ProviderGateway.Fingerprint(Token));
 
-    internal ProviderSessionLease(ProviderGateway gateway, string token)
+    internal ProviderSessionLease(ProviderGateway gateway, string token, bool isShared = false)
     {
         _gateway = gateway;
+        _isShared = isShared;
         Token = token;
     }
 
@@ -408,5 +815,11 @@ public sealed class ProviderSessionLease : IDisposable
         return _gateway.TrySwitch(ProviderGateway.Fingerprint(Token), ProviderGateway.Fingerprint(next.Token));
     }
 
-    public void Dispose() => _gateway.Revoke(ProviderGateway.Fingerprint(Token));
+    public void Dispose()
+    {
+        if (Interlocked.Exchange(ref _disposed, 1) != 0) return;
+        var fp = ProviderGateway.Fingerprint(Token);
+        if (_isShared) _gateway.Release(fp);
+        else _gateway.Revoke(fp);
+    }
 }

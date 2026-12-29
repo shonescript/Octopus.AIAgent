@@ -547,7 +547,7 @@ public sealed partial class PluginMcpServer : ICollabToolHandler, IPluginMcpAtta
         ["properties"] = new JsonObject(),
     };
 
-    private static JsonObject NormalizeMcpResult(string rawJson)
+    internal static JsonObject NormalizeMcpResult(string rawJson)
     {
         try
         {
@@ -560,7 +560,7 @@ public sealed partial class PluginMcpServer : ICollabToolHandler, IPluginMcpAtta
             {
                 null => "",
                 JsonValue v when v.TryGetValue<string>(out var s) => s,
-                _ => node.ToJsonString(),
+                _ => node.ToJsonString(CollabMcpServer.WireJsonOptions),
             };
             return new JsonObject
             {

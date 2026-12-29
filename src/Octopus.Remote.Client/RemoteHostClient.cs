@@ -395,6 +395,18 @@ public sealed class RemoteHostClient : IAsyncDisposable
     public bool SupportsSessionResume =>
         _sharedCapabilities.Contains(RemoteMethods.CapabilitySessionResume);
 
+    /// <summary>Both sides support single-RPC digest-based incremental workspace sync (<see cref="RemoteMethods.WorkspaceSync"/>).</summary>
+    public bool SupportsWorkspaceSyncV2 =>
+        _sharedCapabilities.Contains(RemoteMethods.CapabilityWorkspaceSyncV2);
+
+    /// <summary>Both sides support incremental ACP conversation resume and entry-hash diff snapshots on <see cref="RemoteMethods.AcpAttach"/>.</summary>
+    public bool SupportsAcpResume =>
+        SupportsAcpGui && _sharedCapabilities.Contains(RemoteMethods.CapabilityAcpResume);
+
+    /// <summary>Both sides support incremental delta reads on <see cref="RemoteMethods.BotGroupRead"/>.</summary>
+    public bool SupportsBotGroupDelta =>
+        SupportsBotGroups && _sharedCapabilities.Contains(RemoteMethods.CapabilityBotGroupDelta);
+
     /// <summary>Both sides support WebRTC P2P direct transport negotiation (<see cref="RemoteMethods.CapabilityTransportP2p"/>).</summary>
     public bool SupportsTransportP2p =>
         _sharedCapabilities.Contains(RemoteMethods.CapabilityTransportP2p);
@@ -473,11 +485,21 @@ public sealed class RemoteHostClient : IAsyncDisposable
     public Task<ProjectListMessage> ListProjectsWithGroupsAsync(CancellationToken cancellationToken = default) =>
         CallAsync(RemoteMethods.ProjectList, new Nothing(), RemoteJsonContext.Default.Nothing, RemoteJsonContext.Default.ProjectListMessage, cancellationToken);
 
+    /// <summary>
+    /// Synchronizes agents, projects, groups, per-project items, bots, and bot groups in a single RPC, returning only
+    /// domains and project item lists whose content digest differs from <paramref name="request"/>.
+    /// </summary>
+    public Task<WorkspaceSyncMessage> SyncWorkspaceAsync(WorkspaceSyncRequestMessage request, CancellationToken cancellationToken = default) =>
+        CallAsync(RemoteMethods.WorkspaceSync, request, RemoteJsonContext.Default.WorkspaceSyncRequestMessage, RemoteJsonContext.Default.WorkspaceSyncMessage, cancellationToken);
+
     public Task<ProjectGroupMessage> CreateProjectGroupAsync(CreateProjectGroupMessage request, CancellationToken cancellationToken = default) =>
         CallAsync(RemoteMethods.ProjectGroupCreate, request, RemoteJsonContext.Default.CreateProjectGroupMessage, RemoteJsonContext.Default.ProjectGroupMessage, cancellationToken);
 
     public Task<ProjectGroupMessage> UpdateProjectGroupAsync(UpdateProjectGroupMessage request, CancellationToken cancellationToken = default) =>
         CallAsync(RemoteMethods.ProjectGroupUpdate, request, RemoteJsonContext.Default.UpdateProjectGroupMessage, RemoteJsonContext.Default.ProjectGroupMessage, cancellationToken);
+
+    public Task<ProjectMessage> UpdateProjectAppearanceAsync(UpdateProjectAppearanceMessage request, CancellationToken cancellationToken = default) =>
+        CallAsync(RemoteMethods.ProjectAppearance, request, RemoteJsonContext.Default.UpdateProjectAppearanceMessage, RemoteJsonContext.Default.ProjectMessage, cancellationToken);
 
     public Task DeleteProjectGroupAsync(string groupId, CancellationToken cancellationToken = default) =>
         CallAsync(RemoteMethods.ProjectGroupDelete, new ProjectGroupRefMessage { GroupId = groupId }, RemoteJsonContext.Default.ProjectGroupRefMessage, RemoteJsonContext.Default.Nothing, cancellationToken);
@@ -948,7 +970,13 @@ public sealed class RemoteHostClient : IAsyncDisposable
     /// local provider and requesting the host to reconnect an errored/disconnected/auth-required ACP session.
     /// </summary>
     public Task<AcpSnapshotMessage> AttachConversationAsync(string itemId, LlmTunnelProviderMessage? tunnelProvider, bool reconnect, CancellationToken cancellationToken = default) =>
-        CallAsync(RemoteMethods.AcpAttach, new AcpAttachMessage { ItemId = itemId, TunnelProvider = tunnelProvider, Reconnect = reconnect }, RemoteJsonContext.Default.AcpAttachMessage, RemoteJsonContext.Default.AcpSnapshotMessage, cancellationToken);
+        AttachConversationAsync(new AcpAttachMessage { ItemId = itemId, TunnelProvider = tunnelProvider, Reconnect = reconnect }, cancellationToken);
+
+    /// <summary>
+    /// Attaches to a GUI conversation with explicit resume/diff parameters (<see cref="RemoteMethods.CapabilityAcpResume"/>).
+    /// </summary>
+    public Task<AcpSnapshotMessage> AttachConversationAsync(AcpAttachMessage request, CancellationToken cancellationToken = default) =>
+        CallAsync(RemoteMethods.AcpAttach, request, RemoteJsonContext.Default.AcpAttachMessage, RemoteJsonContext.Default.AcpSnapshotMessage, cancellationToken);
 
     /// <summary>True when the host answers <see cref="ReadConversationHistoryAsync"/>.</summary>
     public bool SupportsAcpHistory => HostHello.Capabilities.Contains(RemoteMethods.CapabilityAcpHistory);
@@ -1689,9 +1717,12 @@ public sealed class RemoteHostClient : IAsyncDisposable
         bool launchChrome = true,
         string? initialUrl = null,
         CancellationToken cancellationToken = default,
-        string? preferredProtocol = "odp2")
+        string? preferredProtocol = "odp2",
+        bool preferDedicatedLane = true)
     {
-        var lane = await OpenDesktopLaneAsync(cancellationToken).ConfigureAwait(false);
+        var lane = preferDedicatedLane
+            ? await OpenDesktopLaneAsync(cancellationToken).ConfigureAwait(false)
+            : null;
         var client = lane ?? this;
         try
         {
@@ -2185,6 +2216,15 @@ public sealed class RemoteLspStream : IAsyncDisposable
     }
 }
 
+/// <summary>Why a <see cref="RemoteDesktopStream"/> stopped delivering frames.</summary>
+public enum DesktopStreamCloseKind
+{
+    None = 0,
+    Local = 1,
+    RemoteStreamEnded = 2,
+    ConnectionLost = 3,
+}
+
 /// <summary>Encrypted ODP or RFB stream. A dedicated lane lives only as long as its parent and this attachment.</summary>
 public sealed class RemoteDesktopStream : IAsyncDisposable
 {
@@ -2196,6 +2236,7 @@ public sealed class RemoteDesktopStream : IAsyncDisposable
     private readonly Channel<PooledChunk> _incoming = Channel.CreateUnbounded<PooledChunk>(new UnboundedChannelOptions { SingleReader = true });
     private readonly InboundStream _input;
     private string? _sessionId;
+    private int _closeKind;
     private int _disposed;
 
     internal RemoteDesktopStream(RemoteHostClient client, uint channel, RemoteHostClient? parent)
@@ -2209,6 +2250,7 @@ public sealed class RemoteDesktopStream : IAsyncDisposable
 
     public bool IsDedicated => _parent is not null;
     public bool IsDirect => _client.IsDesktopDirect;
+    public DesktopStreamCloseKind CloseKind => (DesktopStreamCloseKind)Volatile.Read(ref _closeKind);
     public TimeSpan? LastRtt => _client.LastRtt;
     public Task<TimeSpan> PingAsync(CancellationToken cancellationToken = default) => _client.PingAsync(cancellationToken);
     public string SessionId => _sessionId ?? "";
@@ -2242,15 +2284,21 @@ public sealed class RemoteDesktopStream : IAsyncDisposable
         }
         else if (type == FrameType.StreamEnd)
         {
+            Interlocked.CompareExchange(ref _closeKind, (int)DesktopStreamCloseKind.RemoteStreamEnded, (int)DesktopStreamCloseKind.None);
             _incoming.Writer.TryComplete();
         }
     }
 
-    internal void OnConnectionLost() => _incoming.Writer.TryComplete();
+    internal void OnConnectionLost()
+    {
+        Interlocked.CompareExchange(ref _closeKind, (int)DesktopStreamCloseKind.ConnectionLost, (int)DesktopStreamCloseKind.None);
+        _incoming.Writer.TryComplete();
+    }
 
     public async ValueTask DisposeAsync()
     {
         if (Interlocked.Exchange(ref _disposed, 1) != 0) return;
+        Interlocked.CompareExchange(ref _closeKind, (int)DesktopStreamCloseKind.Local, (int)DesktopStreamCloseKind.None);
         _incoming.Writer.TryComplete();
         _input.ReturnBufferedChunks();
         try
