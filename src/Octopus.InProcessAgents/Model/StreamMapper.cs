@@ -104,37 +104,9 @@ internal sealed class StreamMapper(FreeHandTurn turn, IReadOnlyDictionary<string
         }
 
         if (!turn.BashAvailable) throw new InvalidDataException("Bash is unavailable.");
-        var command = "";
-        var description = "";
-        var timeout = 120;
-        var background = false;
-        foreach (var (name, value) in call.Arguments)
-        {
-            switch (name, value)
-            {
-                case ("command", JsonElement { ValueKind: JsonValueKind.String } element):
-                    command = element.GetString() ?? "";
-                    break;
-                case ("description", JsonElement { ValueKind: JsonValueKind.String } element):
-                    description = element.GetString() ?? "";
-                    break;
-                case ("timeout_s", JsonElement { ValueKind: JsonValueKind.Number } element) when element.TryGetInt32(out timeout):
-                    break;
-                case ("background", JsonElement { ValueKind: JsonValueKind.True or JsonValueKind.False } element):
-                    background = element.GetBoolean();
-                    break;
-                default:
-                    throw new InvalidDataException("Invalid Bash argument.");
-            }
-        }
-
-        if (string.IsNullOrWhiteSpace(command) || command.Contains('\0') || timeout is < 1 or > 86_400)
-        {
-            throw new InvalidDataException("Invalid Bash command or timeout.");
-        }
-
-        CountCharacters(command.Length + description.Length + call.CallId.Length);
-        return new(Bash: new(turn.TurnId, call.CallId, command, description, timeout, background));
+        var bash = ToolArguments.ParseBash(turn.TurnId, call.CallId, call.Arguments);
+        CountCharacters(bash.Command.Length + bash.Description.Length + call.CallId.Length);
+        return new(Bash: bash);
     }
 
     private void CountCharacters(int count)

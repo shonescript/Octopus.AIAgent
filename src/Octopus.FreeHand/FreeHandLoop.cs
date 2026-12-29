@@ -10,8 +10,8 @@ public sealed class FreeHandLoop(int maxRounds = 32) : IFreeHandLoop
         string endpoint, string? apiKey, FreeHandTurn turn, IFreeHandTurnHost host, CancellationToken cancellationToken)
     {
         cancellationToken.ThrowIfCancellationRequested();
-        // Old sessions can contain Office calls. Keep them in history without advertising or executing new ones.
-        turn = turn with { OfficeAvailable = false };
+        // Filter direct hosts as well as desktop submissions. Old Office calls remain readable in history.
+        turn = turn with { LocalTools = turn.LocalTools.Intersect(BuiltInTools.ForAgent(isAiAgent: false)) };
         var instructions = await InstructionsAsync(turn, cancellationToken).ConfigureAwait(false);
         var localTurn = turn with { AdditionalInstructions = instructions, TaskMemory = null, Tools = [] };
         return await _loop.RunAsync(endpoint, apiKey, localTurn, host, cancellationToken).ConfigureAwait(false);

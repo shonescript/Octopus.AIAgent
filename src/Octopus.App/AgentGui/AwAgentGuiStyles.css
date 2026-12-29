@@ -4924,7 +4924,7 @@ div[data-slot="arc-popover-content"].aw-composer-popover-content,
 
 .aw-composer-tools {
     width: 290px;
-    max-height: 336px;
+    max-height: 368px;
     color: var(--arc-foreground);
     overflow-y: auto;
     display: flex;

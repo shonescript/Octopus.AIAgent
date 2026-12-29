@@ -34,7 +34,7 @@ public sealed class FreeHandTranscriptTests : IDisposable
         var turn = Turn with
         {
             Protocol = protocol,
-            LocalTools = ["read_file", "office"],
+            LocalTools = ["read_file", "office", "javascript"],
             BashAvailable = false,
             Tools = [new("load_skill", "Extra tool", JsonElement.Parse("""{"type":"object"}"""), "test")],
             SanitizeToolText = static text => text.Replace("sensitive", "[clean]", StringComparison.Ordinal),

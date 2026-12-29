@@ -43,6 +43,12 @@ public sealed class InProcessLoop(int maxRounds, Func<AgentTool, Func<JsonElemen
             tools.Add(tool.Name, new(tool, local.Accepts));
             declarations.Add(AIFunctionFactory.CreateDeclaration(tool.Name, tool.Description, DeclarationSchema(tool.Schema)));
         }
+        if (turn.LocalTools.Contains(JavaScriptTool.Name))
+        {
+            var script = JavaScriptTool.Declaration;
+            tools.Add(script.Name, new(script, JavaScriptTool.Accepts));
+            declarations.Add(AIFunctionFactory.CreateDeclaration(script.Name, script.Description, DeclarationSchema(script.Schema)));
+        }
         if (prepareTool is not null)
         {
             foreach (var tool in turn.Tools)

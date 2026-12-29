@@ -3995,6 +3995,7 @@
     <unit id="BuiltInToolGlob"><segment><source>Find files</source><target state="translated">匹配文件名</target></segment></unit>
     <unit id="BuiltInToolGrep"><segment><source>Search contents</source><target state="translated">搜索文件内容</target></segment></unit>
     <unit id="BuiltInToolOffice"><segment><source>Office documents</source><target state="translated">处理 Office 文档</target></segment></unit>
+    <unit id="BuiltInToolJavaScript"><segment><source>Run JavaScript</source><target state="translated">运行 JavaScript</target></segment></unit>
     <unit id="BuiltInToolsOff"><segment><source>Built-in tools are off.</source><target state="translated">已关闭内置工具。</target></segment></unit>
     <unit id="AiAgentAskRisk"><segment><source>Review each tool call, skill read and MCP action before allowing it.</source><target state="translated">请逐次核对工具调用、技能读取和 MCP 操作。</target></segment></unit>
     <unit id="AiAgentIdConflict"><segment><source>The ID “aiagent” is reserved. Octopus ignored another agent definition with this ID.</source><target state="translated">“aiagent” 是保留 ID，已忽略同名的其他智能体定义。</target></segment></unit>

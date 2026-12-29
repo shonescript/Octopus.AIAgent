@@ -195,6 +195,7 @@ public sealed class AiAgentLoopTests : IDisposable
     [Theory]
     [InlineData("bash")]
     [InlineData("office")]
+    [InlineData("javascript")]
     [InlineData("write_file")]
     [InlineData("glob")]
     [InlineData("load_skill")]
@@ -240,7 +241,7 @@ public sealed class AiAgentLoopTests : IDisposable
     [InlineData(FreeHandProtocol.Responses)]
     public async Task LocalToolsAreLimitedToTheIntersectionOfSelectionAndDefinition(FreeHandProtocol protocol)
     {
-        var turn = Turn with { Protocol = protocol, LocalTools = ["read_file", "write_file", "grep"] };
+        var turn = Turn with { Protocol = protocol, LocalTools = ["read_file", "write_file", "grep", "javascript"] };
         var definition = new AiAgentDefinition { AllowedTools = new HashSet<string> { "read_file", "glob" } };
         var batch = Batch(protocol, ("read", "read_file", """{"path":"README.md"}"""));
         await using var server = Server(protocol, batch, Reply(protocol, "done"));
@@ -252,6 +253,21 @@ public sealed class AiAgentLoopTests : IDisposable
             if (protocol == FreeHandProtocol.ChatCompletions) declaration = declaration.GetProperty("function");
             Assert.Equal("read_file", declaration.GetProperty("name").GetString());
         });
+    }
+
+    [Theory]
+    [InlineData("""{}""")]
+    [InlineData("""{"code":true}""")]
+    [InlineData("""{"code":"  "}""")]
+    [InlineData("""{"code":"42","other":true}""")]
+    public async Task InvalidJavaScriptArgumentsRejectTheWholeBatchBeforeTheFirstTool(string input)
+    {
+        var turn = Turn with { LocalTools = ["javascript", "write_file"] };
+        var batch = Batch(turn.Protocol, ("file", "write_file", """{"path":"a.txt","content":"x"}"""), ("js", "javascript", input));
+        await using var server = Server(turn.Protocol, batch);
+        await Assert.ThrowsAsync<InvalidDataException>(() =>
+            new AiAgentLoop().RunAsync(server.Endpoint, null, turn, _host, TestContext.Current.CancellationToken));
+        Assert.Empty(_host.Ids);
     }
 
     [Theory]

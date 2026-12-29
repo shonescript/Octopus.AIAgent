@@ -30,9 +30,10 @@ public static class BuiltInTools
         }),
     ];
 
-    public static ImmutableArray<string> Names { get; } = [Bash, .. Local.Select(tool => tool.Declaration.Name)];
+    // JavaScript needs the live turn's approval callbacks. It cannot run as a standalone file operation.
+    public static ImmutableArray<string> Names { get; } = [Bash, .. Local.Select(tool => tool.Declaration.Name), JavaScriptTool.Name];
 
-    private static readonly ImmutableArray<string> FreeHandNames = Names.Remove(OfficeTool.Name);
+    private static readonly ImmutableArray<string> FreeHandNames = Names.Remove(OfficeTool.Name).Remove(JavaScriptTool.Name);
 
     public static ImmutableArray<string> ForAgent(bool isAiAgent) => isAiAgent ? Names : FreeHandNames;
 
@@ -44,10 +45,14 @@ public static class BuiltInTools
     private static BuiltInTool? Resolve(AgentToolRequest request) =>
         Local.FirstOrDefault(tool => ReferenceEquals(tool.Declaration, request.Tool) && tool.Accepts(request.Arguments));
 
-    public static bool Accepts(AgentToolRequest request) => Resolve(request) is not null;
+    public static bool Accepts(AgentToolRequest request) => ReferenceEquals(request.Tool, JavaScriptTool.Declaration)
+        ? JavaScriptTool.Accepts(request.Arguments) : Resolve(request) is not null;
 
     // Approval starts the operation under the policy lock. Keep all filesystem work on the worker.
-    public static Task<ToolResult> ExecuteAsync(string directory, AgentToolRequest request, CancellationToken cancellationToken)
+    public static Task<ToolResult> ExecuteAsync(string directory, AgentToolRequest request, CancellationToken cancellationToken) =>
+        ExecuteAsync(directory, request, forScript: false, cancellationToken);
+
+    public static Task<ToolResult> ExecuteAsync(string directory, AgentToolRequest request, bool forScript, CancellationToken cancellationToken)
     {
         var tool = Resolve(request) ?? throw new ArgumentException("Invalid built-in tool request.", nameof(request));
         return Task.Run(() =>
@@ -55,7 +60,9 @@ public static class BuiltInTools
             cancellationToken.ThrowIfCancellationRequested();
             try
             {
-                var result = tool.Execute(directory, request.Arguments, cancellationToken);
+                var result = forScript && ReferenceEquals(tool, TextFileTools.Read)
+                    ? TextFileTools.ReadFile(directory, request.Arguments, numberLines: false, cancellationToken)
+                    : tool.Execute(directory, request.Arguments, cancellationToken);
                 cancellationToken.ThrowIfCancellationRequested();
                 return result;
             }

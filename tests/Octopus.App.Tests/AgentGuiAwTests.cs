@@ -545,25 +545,26 @@ public sealed class AgentGuiAwTests
         var panel = Assert.IsType<Element>(FindBySlot(root, "composer-tools-popover"));
         var rows = FindAllBySlot(panel, "composer-tool-choice");
         var common = new[] { "bash", "read_file", "write_file", "edit_file", "list_directory", "glob", "grep" };
-        Assert.Equal(agent == "aiagent" ? [.. common, "office"] : common, rows.Select(row => row.GetAttribute("data-tool")));
+        Assert.Equal(agent == "aiagent" ? [.. common, "office", "javascript"] : common, rows.Select(row => row.GetAttribute("data-tool")));
         Assert.Equal(agent == "aiagent", FindBySlot(root, "composer-skills-trigger") is not null);
         Assert.Equal("bash", Assert.Single(rows, row => row.GetAttribute("data-selected") == "true").GetAttribute("data-tool"));
         Assert.All(rows, row => Assert.InRange(row.GetBoundingRect().Height, 28f, 42f));
+        var second = agent == "aiagent" ? "javascript" : "edit_file";
         Toggle("read_file");
-        Toggle("edit_file", checkbox: true);
+        Toggle(second, checkbox: true);
         Toggle("bash");
-        Assert.True(state.SelectedBuiltInTools.SetEquals(["read_file", "edit_file"]));
+        Assert.True(state.SelectedBuiltInTools.SetEquals(["read_file", second]));
         Assert.True(view.EnqueueCurrentDraft());
         Assert.NotNull(queued);
         state.SetBuiltInTool("read_file", false);
-        state.SetBuiltInTool("edit_file", false);
+        state.SetBuiltInTool(second, false);
         state.InputText = "second";
         Assert.True(view.Submit());
         Assert.NotNull(sent);
         Assert.NotNull(sent.BuiltInSelection);
         Assert.Empty(sent.BuiltInSelection);
         Assert.NotNull(queued.BuiltInSelection);
-        Assert.True(queued.BuiltInSelection.SetEquals(["read_file", "edit_file"]));
+        Assert.True(queued.BuiltInSelection.SetEquals(["read_file", second]));
         Assert.Equal("bash", Assert.Single(new AwComposerState { AgentId = agent }.SelectedBuiltInTools));
 
         void Toggle(string name, bool checkbox = false)

@@ -23,6 +23,40 @@ internal static class ToolArguments
         return JsonElement.Parse(buffer.WrittenSpan, new JsonDocumentOptions { AllowDuplicateProperties = false });
     }
 
+    internal static BashRequest ParseBash(Guid turnId, string callId, IDictionary<string, object?> arguments)
+    {
+        var command = "";
+        var description = "";
+        var timeout = 120;
+        var background = false;
+        foreach (var (name, value) in arguments)
+        {
+            switch (name, value)
+            {
+                case ("command", JsonElement { ValueKind: JsonValueKind.String } element):
+                    command = element.GetString() ?? "";
+                    break;
+                case ("description", JsonElement { ValueKind: JsonValueKind.String } element):
+                    description = element.GetString() ?? "";
+                    break;
+                case ("timeout_s", JsonElement { ValueKind: JsonValueKind.Number } element) when element.TryGetInt32(out timeout):
+                    break;
+                case ("background", JsonElement { ValueKind: JsonValueKind.True or JsonValueKind.False } element):
+                    background = element.GetBoolean();
+                    break;
+                default:
+                    throw new InvalidDataException("Invalid Bash argument.");
+            }
+        }
+
+        if (string.IsNullOrWhiteSpace(command) || command.Contains('\0') || timeout is < 1 or > 86_400)
+        {
+            throw new InvalidDataException("Invalid Bash command or timeout.");
+        }
+
+        return new(turnId, callId, command, description, timeout, background);
+    }
+
     // A text sanitizer can truncate JSON lines. Apply it to individual values and mask credential fields in full.
     internal static JsonElement Sanitize(JsonElement arguments, Func<string, string>? clean)
     {

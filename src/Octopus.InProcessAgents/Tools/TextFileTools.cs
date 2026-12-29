@@ -25,7 +25,7 @@ internal static class TextFileTools
                   "additionalProperties": false
                 }
                 """), "Octopus"),
-        args => Accepts(args, Operation.Read), ReadFile);
+        args => Accepts(args, Operation.Read), (directory, args, token) => ReadFile(directory, args, numberLines: true, token));
 
     internal static readonly BuiltInTool Write = new(
         new("write_file",
@@ -106,7 +106,7 @@ internal static class TextFileTools
             value.ValueKind == JsonValueKind.Number && value.TryGetInt32(out var n) && n > 0 && n <= max;
     }
 
-    private static ToolResult ReadFile(string directory, JsonElement args, CancellationToken token)
+    internal static ToolResult ReadFile(string directory, JsonElement args, bool numberLines, CancellationToken token)
     {
         var file = WorkspacePath.Resolve(directory, Text(args, "path"));
         var offset = args.TryGetProperty("offset", out var start) ? start.GetInt32() : 1;
@@ -121,7 +121,7 @@ internal static class TextFileTools
             var length = end < 0 ? remaining.Length : end + (remaining[end..].StartsWith("\r\n", StringComparison.Ordinal) ? 2 : 1);
             if (number >= offset)
             {
-                var prefix = $"{number}\t";
+                var prefix = numberLines ? $"{number}\t" : "";
                 if (limit-- == 0 || output.Length + prefix.Length >= BuiltInTool.OutputLimit) return new("Truncated", output.ToString());
                 output.Append(prefix);
                 var available = BuiltInTool.OutputLimit - output.Length;
@@ -134,7 +134,7 @@ internal static class TextFileTools
             }
             remaining = remaining[length..];
         }
-        return new("Completed", output.Length == 0 ? "No lines at this offset." : output.ToString());
+        return new("Completed", numberLines && output.Length == 0 ? "No lines at this offset." : output.ToString());
     }
 
     private static ToolResult WriteFile(string directory, JsonElement args, CancellationToken token)

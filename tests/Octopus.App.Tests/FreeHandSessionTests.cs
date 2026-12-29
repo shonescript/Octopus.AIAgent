@@ -88,7 +88,7 @@ public sealed class FreeHandSessionTests
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
-    public async Task FreeHand_host_rejects_unselected_tools_lookalikes_and_unregistered_extensions_before_approval(bool selectOffice)
+    public async Task FreeHand_host_rejects_unselected_tools_lookalikes_and_unregistered_extensions_before_approval(bool selectAiTools)
     {
         var ct = TestContext.Current.CancellationToken;
         using var app = AwTestApp.Fresh();
@@ -99,6 +99,10 @@ public sealed class FreeHandSessionTests
             InvokeToolsAsync = async (turn, host, token) =>
             {
                 Assert.False(turn.OfficeAvailable);
+                Assert.DoesNotContain(JavaScriptTool.Name, turn.LocalTools);
+                var script = JsonElement.Parse("""{"code":"1+1"}""");
+                await Assert.ThrowsAsync<NotSupportedException>(() =>
+                    host.InvokeToolAsync(new(turn.TurnId, "script", JavaScriptTool.Declaration, script), token));
                 var arguments = JsonElement.Parse("""{"command":"office create unexpected.docx"}""");
                 await Assert.ThrowsAsync<NotSupportedException>(() =>
                     host.InvokeToolAsync(new(turn.TurnId, "disabled", OfficeTool.Declaration, arguments), token));
@@ -112,7 +116,7 @@ public sealed class FreeHandSessionTests
         await using var session = fixture.CreateSession(app.Paths.Root, binding);
         await session.StartAsync(app.Paths.Root, cancellationToken: ct);
         var submission = InProcessSubmission.Create("check", "check", null);
-        if (selectOffice) submission = submission with { BuiltInSelection = ["office"] };
+        if (selectAiTools) submission = submission with { BuiltInSelection = ["office", "javascript"] };
         await session.SubmitAsync(submission, null, ct);
         Assert.False(File.Exists(Path.Combine(app.Paths.Root, "unexpected.docx")));
     }

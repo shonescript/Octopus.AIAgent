@@ -15,6 +15,7 @@ using Octopus.FreeHand.Sessions;
 using Octopus.FreeHand.Shell;
 using Octopus.InProcessAgents;
 using Octopus.Platform;
+using Octopus.Plugins.Jaunt;
 using Octopus.Runtime.AiAgent;
 
 namespace Octopus.App.AgentGui.InProcess;
@@ -468,11 +469,18 @@ internal sealed class InProcessSession(
         }
 
         public Task<string> InvokeToolAsync(AgentToolRequest request, CancellationToken cancellationToken) =>
-            InvokeAsync(request, null, cancellationToken);
+            InvokeModelToolAsync(request, null, cancellationToken);
 
         public Task<string> InvokeRegisteredToolAsync(
             AgentToolRequest request, AiAgentToolRegistration registration, CancellationToken cancellationToken) =>
-            InvokeAsync(request, registration, cancellationToken);
+            InvokeModelToolAsync(request, registration, cancellationToken);
+
+        private async Task<string> InvokeModelToolAsync(AgentToolRequest request, AiAgentToolRegistration? registration,
+            CancellationToken cancellationToken)
+        {
+            var result = await InvokeAsync(request, registration, fromScript: false, cancellationToken).ConfigureAwait(false);
+            return $"{result.Status}\n{result.Output}";
+        }
 
         private bool CanInvoke(AgentToolRequest request, AiAgentToolRegistration? registration)
         {
@@ -485,13 +493,21 @@ internal sealed class InProcessSession(
                 : ReferenceEquals(request.Tool, registration.Declaration));
         }
 
-        private AiAgentOperation LocalOperation(AgentToolRequest request)
+        private AiAgentOperation LocalOperation(AgentToolRequest request, bool fromScript)
         {
-            var preview = request.Tool.Name == OfficeTool.Name ? OfficePreview(request.Arguments.GetProperty("command"))
-                : AiAgentMcpSession.RedactArguments(request.Arguments.GetRawText());
+            var preview = request.Tool.Name switch
+            {
+                OfficeTool.Name => OfficePreview(request.Arguments.GetProperty("command")),
+                JavaScriptTool.Name => InProcessHistory.Clean(request.Arguments.GetProperty("code").GetString() ?? throw Unsupported()),
+                _ => AiAgentMcpSession.RedactArguments(request.Arguments.GetRawText()),
+            };
             return new(request.Tool.Source, request.Tool.Name, preview, "1", default, async ct =>
             {
-                var result = await BuiltInTools.ExecuteAsync(lease.Metadata.Scope.WorkingDirectory, request, ct).ConfigureAwait(false);
+                var result = request.Tool.Name == JavaScriptTool.Name
+                    ? await JavaScriptTool.ExecuteAsync(turn, request, JauntScript.RunAsync,
+                        (child, token) => InvokeAsync(child, null, fromScript: true, token),
+                        (bash, token) => RunBashAsync(bash, fromScript: true, token), ct).ConfigureAwait(false)
+                    : await BuiltInTools.ExecuteAsync(lease.Metadata.Scope.WorkingDirectory, request, fromScript, ct).ConfigureAwait(false);
                 return new(result.Status is "Completed" or "Truncated", result.Status, result.Output);
             });
         }
@@ -508,13 +524,21 @@ internal sealed class InProcessSession(
             return preview.ToJsonString();
         }
 
-        private async Task<string> InvokeAsync(
-            AgentToolRequest request, AiAgentToolRegistration? registration, CancellationToken cancellationToken)
+        // Keep the outer call exclusive while Jaunt waits for a single, separately approved child operation.
+        private bool TryEnter(bool fromScript)
+        {
+            var expected = fromScript ? 1 : 0;
+            return Interlocked.CompareExchange(ref _executing, expected + 1, expected) == expected;
+        }
+
+        private async Task<ToolResult> InvokeAsync(
+            AgentToolRequest request, AiAgentToolRegistration? registration, bool fromScript, CancellationToken cancellationToken)
         {
             cancellationToken.ThrowIfCancellationRequested();
             token.ThrowIfCancellationRequested();
             if (request.TurnId != turn.TurnId || string.IsNullOrWhiteSpace(request.CallId) || approval is null || !CanInvoke(request, registration)
-                || Interlocked.Exchange(ref _executing, 1) != 0)
+                || (fromScript && (!BuiltInTools.IsReserved(request.Tool.Name) || request.Tool.Name == JavaScriptTool.Name))
+                || !TryEnter(fromScript))
             {
                 throw Unsupported();
             }
@@ -524,7 +548,7 @@ internal sealed class InProcessSession(
                 if (!_calls.Add(request.CallId)) throw Unsupported();
                 Flush();
                 owner.ValidateExecution(turn, token);
-                var operation = BuiltInTools.IsReserved(request.Tool.Name) ? LocalOperation(request)
+                var operation = BuiltInTools.IsReserved(request.Tool.Name) ? LocalOperation(request, fromScript)
                     : registration is null ? context?.Resolve(request) : AiAgentSessionServices.ResolveExtension(request, registration);
                 var stamp = $"{request.Tool.Name}\n{operation?.Version}\n{request.Arguments.GetRawText()}";
                 var pending = new FreeHandEvent(turn.TurnId, "tool")
@@ -552,13 +576,13 @@ internal sealed class InProcessSession(
                 {
                     var reason = AppLangResources.Get(AppLangResourceKind.AiAgentToolFailed);
                     Report(pending with { EventId = Guid.NewGuid(), Status = "Revoked", Text = reason });
-                    return reason;
+                    return new("Revoked", reason);
                 }
 
                 try
                 {
                     var result = await approval.RunToolAsync(lease, request, pending, operation,
-                        () => owner.ValidateExecution(turn, token), Report, token).ConfigureAwait(false);
+                        () => owner.ValidateExecution(turn, token), Report, fromScript ? cancellationToken : token).ConfigureAwait(false);
                     token.ThrowIfCancellationRequested();
                     var text = InProcessHistory.Clean(result.Text);
                     var detail = result.Status switch
@@ -578,7 +602,7 @@ internal sealed class InProcessSession(
                         Text = detail,
                         Truncated = result.Status == "Truncated",
                     });
-                    return $"{result.Status}\n{detail}";
+                    return new(result.Status, detail);
                 }
                 catch (OperationCanceledException)
                 {
@@ -588,17 +612,20 @@ internal sealed class InProcessSession(
             }
             finally
             {
-                Volatile.Write(ref _executing, 0);
+                Volatile.Write(ref _executing, fromScript ? 1 : 0);
             }
         }
 
-        public async Task<BashResult> InvokeBashAsync(BashRequest request, CancellationToken cancellationToken)
+        public Task<BashResult> InvokeBashAsync(BashRequest request, CancellationToken cancellationToken) =>
+            RunBashAsync(request, fromScript: false, cancellationToken);
+
+        private async Task<BashResult> RunBashAsync(BashRequest request, bool fromScript, CancellationToken cancellationToken)
         {
             cancellationToken.ThrowIfCancellationRequested();
             token.ThrowIfCancellationRequested();
             if (request.TurnId != turn.TurnId || string.IsNullOrWhiteSpace(request.CallId)
                 || request.TimeoutSeconds is < 1 or > 86400 || string.IsNullOrWhiteSpace(request.Command) || request.Command.Contains('\0')
-                || Interlocked.Exchange(ref _executing, 1) != 0)
+                || !TryEnter(fromScript))
             {
                 throw Unsupported();
             }
@@ -650,7 +677,8 @@ internal sealed class InProcessSession(
                     else
                     {
                         result = await approval.RunAsync(lease, request, pending, executable, executor, jobs,
-                            () => owner.ValidateExecution(turn, token), Report, owner.ReportJob, token).ConfigureAwait(false);
+                            () => owner.ValidateExecution(turn, token), Report, owner.ReportJob, fromScript ? cancellationToken : token)
+                            .ConfigureAwait(false);
                     }
                 }
                 catch (OperationCanceledException)
@@ -676,7 +704,7 @@ internal sealed class InProcessSession(
             }
             finally
             {
-                Volatile.Write(ref _executing, 0);
+                Volatile.Write(ref _executing, fromScript ? 1 : 0);
             }
         }
     }

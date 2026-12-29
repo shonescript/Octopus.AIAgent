@@ -4042,6 +4042,7 @@ public enum AppLangResourceKind
     BuiltInToolGlob,
     BuiltInToolGrep,
     BuiltInToolOffice,
+    BuiltInToolJavaScript,
     BuiltInToolsOff,
     AiAgentAskRisk,
     AiAgentIdConflict,

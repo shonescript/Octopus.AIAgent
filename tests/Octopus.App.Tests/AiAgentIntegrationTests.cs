@@ -1,5 +1,6 @@
 using System.IO.Compression;
 using System.Text.Json;
+using System.Text.Json.Nodes;
 using Microsoft.Extensions.DependencyInjection;
 using Octopus.Agents;
 using Octopus.Agents.Providers;
@@ -22,6 +23,155 @@ namespace Octopus.App.Tests;
 public sealed class AiAgentIntegrationTests
 {
     private const string AgentId = "aiagent";
+
+    [Theory]
+    [InlineData(ProviderProtocol.OpenAIChat)]
+    [InlineData(ProviderProtocol.OpenAIResponses)]
+    public async Task JavaScriptIsOptInAndFullPermissionStillRequiresSelectingTheFileTool(ProviderProtocol protocol)
+    {
+        var ct = TestContext.Current.CancellationToken;
+        using var host = await StartAsync(ct, bashMissing: true);
+        var project = await ProjectAsync(host, ct);
+        var worktree = AddWorktree(host, project);
+        await File.WriteAllTextAsync(Path.Combine(worktree.Path, "input.txt"), "WORKTREE_FILE_BODY", ct);
+        var chat = protocol == ProviderProtocol.OpenAIChat;
+        const string read = """{"code":"read_file('input.txt')"}""";
+        await using var server = new LocalSseFixture(
+            Reply(chat, "ready"),
+            Function(chat, "math", "javascript", """{"code":"console.log('sum-' + (17 + 25)); 'product-' + (13 * 7)"}"""), Reply(chat, "calculated"),
+            Function(chat, "unavailable", "javascript", read), Reply(chat, "unavailable"),
+            Function(chat, "selected", "javascript", read), Reply(chat, "read"))
+        {
+            RequestPath = chat ? "/v1/chat/completions" : "/v1/responses",
+        };
+        var (controller, _) = await OpenAsync(host, server, protocol, worktree.Id, ct);
+        await controller.SendPromptAsync("hello", cancellationToken: ct);
+        Assert.DoesNotContain("javascript", ToolNames(Assert.Single(server.Requests)));
+
+        var composer = controller.State.Composer;
+        composer.SetBuiltInTool("javascript", true);
+        await controller.SelectPermissionAsync(PermissionModes.Full, ct);
+        await controller.SendPromptAsync("calculate", cancellationToken: ct).WaitAsync(TimeSpan.FromSeconds(15), ct);
+        Assert.Equal("javascript", Assert.Single(ToolNames(server.Requests[1])));
+        var math = ToolOutput(server.Requests[2], "math");
+        Assert.Contains("sum-42", math, StringComparison.Ordinal);
+        Assert.Contains("product-91", math, StringComparison.Ordinal);
+
+        await controller.SendPromptAsync("try reading", cancellationToken: ct).WaitAsync(TimeSpan.FromSeconds(10), ct);
+        var unavailable = ToolOutput(server.Requests[4], "unavailable");
+        Assert.Contains("Failed", unavailable, StringComparison.Ordinal);
+        Assert.DoesNotContain("WORKTREE_FILE_BODY", unavailable, StringComparison.Ordinal);
+
+        composer.SetBuiltInTool("read_file", true);
+        await controller.SendPromptAsync("read with access", cancellationToken: ct).WaitAsync(TimeSpan.FromSeconds(10), ct);
+        Assert.Contains("WORKTREE_FILE_BODY", ToolOutput(server.Requests[6], "selected"), StringComparison.Ordinal);
+        Assert.Empty(controller.Bridge.PendingApprovals);
+    }
+
+    [Fact]
+    public async Task JavaScriptRequiresSeparateApprovalsForTheScriptAndEachFileOperation()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        using var host = await StartAsync(ct, bashMissing: true);
+        var project = await ProjectAsync(host, ct);
+        var worktree = AddWorktree(host, project);
+        const string contents = "First line\r\n第二行\n";
+        await File.WriteAllTextAsync(Path.Combine(worktree.Path, "input.txt"), contents, ct);
+        var output = Path.Combine(worktree.Path, "copy.txt");
+        const string script = """{"code":"const text = read_file('input.txt'); write_file('copy.txt', text)"}""";
+        await using var server = new LocalSseFixture(
+            Function(true, "declined", "javascript", script), Reply(true, "declined"),
+            Function(true, "accepted", "javascript", script), Reply(true, "saved"));
+        var (controller, _) = await OpenAsync(host, server, ProviderProtocol.OpenAIChat, worktree.Id, ct);
+        var composer = controller.State.Composer;
+        composer.SetBuiltInTool("javascript", true);
+        composer.SetBuiltInTool("read_file", true);
+        composer.SetBuiltInTool("write_file", true);
+
+        foreach (var allow in new[] { false, true })
+        {
+            var turn = controller.SendPromptAsync(allow ? "approve this copy" : "copy the file", cancellationToken: ct);
+            var outer = await CardAsync(controller, turn, ct);
+            Assert.Equal("javascript", outer.ToolName);
+            Assert.Contains("write_file", outer.ToolArguments, StringComparison.Ordinal);
+            Assert.True(controller.Bridge.TryApprove(outer.Id));
+            var read = await CardAsync(controller, turn, ct);
+            Assert.Equal("read_file", read.ToolName);
+            Assert.Contains("input.txt", read.ToolArguments, StringComparison.Ordinal);
+            Assert.True(controller.Bridge.TryApprove(read.Id));
+            var write = await CardAsync(controller, turn, ct);
+            Assert.Equal("write_file", write.ToolName);
+            Assert.Contains("copy.txt", write.ToolArguments, StringComparison.Ordinal);
+            Assert.False(File.Exists(output));
+            Assert.True(allow ? controller.Bridge.TryApprove(write.Id) : controller.Bridge.TryReject(write.Id));
+            await turn.WaitAsync(TimeSpan.FromSeconds(10), ct);
+            Assert.Equal(allow, File.Exists(output));
+            Assert.Empty(controller.Bridge.PendingApprovals);
+        }
+        Assert.Contains("Failed", ToolOutput(server.Requests[1], "declined"), StringComparison.Ordinal);
+        Assert.Contains("Completed", ToolOutput(server.Requests[3], "accepted"), StringComparison.Ordinal);
+        Assert.Equal(contents, await File.ReadAllTextAsync(output, ct));
+        Assert.False(File.Exists(Path.Combine(project.Path, "copy.txt")));
+    }
+
+    [Fact]
+    public async Task JavaScriptCombinesFileSearchAndOfficeFunctionsWithSeparateAuditEntries()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        using var host = await StartAsync(ct, bashMissing: true);
+        var worktree = AddWorktree(host, await ProjectAsync(host, ct));
+        const string code = """
+            write_file('amount.json', '{"amount":14}');
+            edit_file('amount.json', '14', '21');
+            if (!list_directory().includes('amount.json')) throw Error('list failed');
+            if (!glob('*.json').includes('amount.json')) throw Error('glob failed');
+            if (!grep({pattern:'amount', path:'amount.json'}).includes('21')) throw Error('grep failed');
+            const answer = JSON.parse(read_file({path:'amount.json'})).amount * 2;
+            office(['office','create','report.docx']);
+            office('office add report.docx /body --type paragraph --prop text=Total-' + answer);
+            office('office view report.docx text')
+            """;
+        var input = new JsonObject { ["code"] = code }.ToJsonString();
+        await using var server = new LocalSseFixture(Function(true, "script", "javascript", input), Reply(true, "done"));
+        var (controller, _) = await OpenAsync(host, server, ProviderProtocol.OpenAIChat, worktree.Id, ct);
+        var names = new[] { "javascript", "write_file", "edit_file", "list_directory", "glob", "grep", "read_file", "office" };
+        foreach (var name in names) controller.State.Composer.SetBuiltInTool(name, true);
+        await controller.SelectPermissionAsync(PermissionModes.Full, ct);
+        await controller.SendPromptAsync("create a report", cancellationToken: ct).WaitAsync(TimeSpan.FromSeconds(30), ct);
+        Assert.Contains("Total-42", ToolOutput(server.Requests[1], "script"), StringComparison.Ordinal);
+        Assert.True(File.Exists(Path.Combine(worktree.Path, "report.docx")));
+        var audit = Assert.Single(Directory.GetFiles(host.Root, "decisions.jsonl", SearchOption.AllDirectories));
+        var starts = File.ReadLines(audit).Select(line => JsonElement.Parse(line)).Where(e => e.GetProperty("kind").ValueEquals("started")).ToArray();
+        Assert.Equal([.. names, "office", "office"], starts.Select(e => e.GetProperty("toolName").GetString()));
+        Assert.Distinct(starts.Select(e => e.GetProperty("callId").GetString()));
+        Assert.All(starts, e => Assert.False(e.TryGetProperty("arguments", out _)));
+    }
+
+    [Fact]
+    public async Task CancellingNestedBashApprovalEndsTheScriptAndTheNextTurnCanRun()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        using var host = await StartAsync(ct);
+        Assert.SkipWhen(AwAppHost.Get<IBashLocator>().FindBash() is null, "Requires Bash for the host callback.");
+        var worktree = AddWorktree(host, await ProjectAsync(host, ct));
+        const string script = """{"code":"bash('echo hello').toUpperCase()"}""";
+        await using var server = new LocalSseFixture(
+            Function(true, "cancel", "javascript", script), Function(true, "retry", "javascript", script), Reply(true, "done"));
+        var (controller, _) = await OpenAsync(host, server, ProviderProtocol.OpenAIChat, worktree.Id, ct);
+        controller.State.Composer.SetBuiltInTool("javascript", true);
+        var turn = controller.SendPromptAsync("cancel at the shell", cancellationToken: ct);
+        var outer = await CardAsync(controller, turn, ct);
+        Assert.True(controller.Bridge.TryApprove(outer.Id));
+        var shell = await CardAsync(controller, turn, ct);
+        Assert.Contains("echo hello", shell.ToolArguments, StringComparison.Ordinal);
+        await controller.CancelTurnAsync(ct).WaitAsync(TimeSpan.FromSeconds(10), ct);
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => turn);
+        Assert.Empty(controller.Bridge.PendingApprovals);
+        Assert.False(controller.Bridge.TryApprove(shell.Id));
+        await controller.SelectPermissionAsync(PermissionModes.Full, ct);
+        await controller.SendPromptAsync("try again", cancellationToken: ct).WaitAsync(TimeSpan.FromSeconds(10), ct);
+        Assert.Contains("HELLO", ToolOutput(server.Requests[2], "retry"), StringComparison.Ordinal);
+    }
 
     [Theory]
     [InlineData(ProviderProtocol.OpenAIChat)]
@@ -563,6 +713,18 @@ public sealed class AiAgentIntegrationTests
             : ResponseStart + ResponseFunction(0, callId, arguments, out var item, name) + ResponseCompleted(item);
 
     private static string Reply(bool chat, string text) => chat ? Text(text) + Finish("stop") : ResponseText(text);
+
+    private static string ToolOutput(JsonElement request, string callId)
+    {
+        if (request.TryGetProperty("messages", out var messages))
+        {
+            return Assert.Single(messages.EnumerateArray(), m => m.TryGetProperty("tool_call_id", out var id) && id.ValueEquals(callId))
+                .GetProperty("content").GetRawText();
+        }
+        return Assert.Single(request.GetProperty("input").EnumerateArray(),
+            item => item.GetProperty("type").ValueEquals("function_call_output") && item.GetProperty("call_id").ValueEquals(callId))
+            .GetProperty("output").GetRawText();
+    }
 
     private static string?[] ToolNames(JsonElement request) =>
         request.TryGetProperty("tools", out var tools) && tools.ValueKind == JsonValueKind.Array

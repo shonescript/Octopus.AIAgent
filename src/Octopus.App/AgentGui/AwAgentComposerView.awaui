@@ -1330,6 +1330,7 @@
         "glob" => AppLangResourceKind.BuiltInToolGlob,
         "grep" => AppLangResourceKind.BuiltInToolGrep,
         OfficeTool.Name => AppLangResourceKind.BuiltInToolOffice,
+        JavaScriptTool.Name => AppLangResourceKind.BuiltInToolJavaScript,
         _ => throw new ArgumentOutOfRangeException(nameof(tool)),
     });
 
