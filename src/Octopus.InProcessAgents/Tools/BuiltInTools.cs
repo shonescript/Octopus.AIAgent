@@ -32,6 +32,10 @@ public static class BuiltInTools
 
     public static ImmutableArray<string> Names { get; } = [Bash, .. Local.Select(tool => tool.Declaration.Name)];
 
+    private static readonly ImmutableArray<string> FreeHandNames = Names.Remove(OfficeTool.Name);
+
+    public static ImmutableArray<string> ForAgent(bool isAiAgent) => isAiAgent ? Names : FreeHandNames;
+
     public static bool IsReserved(string name) => Names.Contains(name);
 
     internal static bool IsLocal(string name, string source) =>

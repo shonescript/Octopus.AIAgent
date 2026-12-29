@@ -69,29 +69,21 @@ public sealed partial class AwWorkbenchRuntime
             }
             client.Changed += UpdateServers;
             UpdateServers();
-            return new AiAgentSessionServices(resources, directory, client, current => RunOnUi(() =>
+            return new AiAgentSessionServices(resources, directory, client, (current, useSystemSkills) => RunOnUi(() =>
             {
                 if (_disposed || controller.IsDisposed || session != Volatile.Read(ref generation)) return;
+                // A queued turn can use an older skill selection. Do not replace the picker's newer catalog.
+                if (state.Composer.SystemSkillsEnabled != useSystemSkills) return;
                 Interlocked.Increment(ref resourceRevision);
                 state.Composer.ApplyAiAgentResources(current);
             }));
         };
 
         ShowAiAgentServers(state, AiAgentMcpSession.Candidates(project, directory, _settings, team, plugins, binding.McpServers));
-        void Refresh(int revision, bool previewOnly)
+        void Refresh(int revision, bool includeSkills)
         {
             if (_disposed || controller.IsDisposed) return;
-            // Reopening history previews only the memory sources. Skill discovery waits for the picker or the next send.
-            AiAgentResourceSnapshot snapshot;
-            if (previewOnly)
-            {
-                var preview = resources.PreviewMemory(directory);
-                snapshot = new(directory, [], preview.Memory) { Notices = preview.Notices };
-            }
-            else
-            {
-                snapshot = resources.Discover(directory);
-            }
+            var snapshot = resources.Discover(directory, includeSkills);
             RunOnUi(() =>
             {
                 if (!_disposed && !controller.IsDisposed && revision == Volatile.Read(ref resourceRevision))
@@ -100,14 +92,18 @@ public sealed partial class AwWorkbenchRuntime
                 }
             });
         }
-        void RefreshResources(bool previewOnly)
+        void RefreshResources(bool includeSkills)
         {
             var revision = Interlocked.Increment(ref resourceRevision);
-            if (IsLiveDesktopPlatform) _ = Task.Run(() => Refresh(revision, previewOnly));
-            else Refresh(revision, previewOnly);
+            if (IsLiveDesktopPlatform) _ = Task.Run(() => Refresh(revision, includeSkills));
+            else Refresh(revision, includeSkills);
         }
-        state.Composer.MentionPicker.RefreshAiAgentResources = () => RefreshResources(false);
-        RefreshResources(item.Launch?.SessionId is not null || item.AcpSessionId is not null);
+        state.Composer.MentionPicker.RefreshAiAgentResources = () =>
+        {
+            if (state.Composer.SystemSkillsEnabled) RefreshResources(includeSkills: true);
+        };
+        // A new tab and a reopened transcript both start with only a memory preview.
+        RefreshResources(includeSkills: false);
     }
 
     internal static void ShowAiAgentServers(AwAgentGuiTabState state, IReadOnlyList<AiAgentMcpServer> servers)

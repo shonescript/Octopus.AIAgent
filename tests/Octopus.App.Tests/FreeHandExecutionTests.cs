@@ -1,4 +1,3 @@
-using System.IO.Compression;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using Microsoft.Extensions.DependencyInjection;
@@ -104,51 +103,23 @@ public sealed partial class FreeHandExecutionTests
     }
 
     [Fact]
-    public async Task Office_requires_approval_without_Bash_and_records_only_the_approved_creation()
+    public async Task FreeHand_cannot_enable_office_and_rejects_a_model_call_before_approval()
     {
         var ct = TestContext.Current.CancellationToken;
-        const string rejected = """{"command":"office create denied.docx"}""";
-        const string accepted = """{"command":"office create report.docx"}""";
-        var batch = ResponseStart
-            + ResponseFunction(0, "reject", rejected, out var first, "office")
-            + ResponseFunction(1, "approve", accepted, out var second, "office")
-            + ResponseCompleted(first, second);
-        await using var server = Responses(batch, ResponseText("done"));
-        var shell = new RecordingShell { Available = false };
+        var request = ResponseStart
+            + ResponseFunction(0, "create", """{"command":"office create report.docx"}""", out var item, "office")
+            + ResponseCompleted(item);
+        await using var server = Responses(request);
+        var shell = new RecordingShell();
         using var host = await StartAsync(shell, ct);
         var controller = await OpenAsync(host, server, ct);
         controller.State.Composer.SetBuiltInTool("office", true);
-        var denied = Path.Combine(host.Root, "project", "denied.docx");
-        var report = Path.Combine(host.Root, "project", "report.docx");
-        var turn = controller.SendPromptAsync("create documents", cancellationToken: ct);
-        var card = await WaitForCardAsync(controller.Bridge, turn, ct);
-        Assert.Equal("office", card.ToolName);
-        Assert.Equal("office create denied.docx", card.ToolArguments);
-        Assert.False(File.Exists(denied));
-        Assert.True(controller.Bridge.TryReject(card.Id));
-        var approved = await WaitForCardAsync(controller.Bridge, turn, ct);
-        Assert.NotEqual(card.Id, approved.Id);
-        Assert.Equal("office create report.docx", approved.ToolArguments);
-        Assert.False(File.Exists(report));
-        Assert.True(controller.Bridge.TryApprove(approved.Id));
-        await turn.WaitAsync(TimeSpan.FromSeconds(30), ct);
-        Assert.False(File.Exists(denied));
-        using var document = ZipFile.OpenRead(report);
-        Assert.NotNull(document.GetEntry("word/document.xml"));
+        Assert.Equal("bash", Assert.Single(controller.State.Composer.SelectedBuiltInTools));
+        await Assert.ThrowsAsync<InvalidOperationException>(() => controller.SendPromptAsync("create document", cancellationToken: ct));
+        Assert.Equal("bash", Assert.Single(DeclaredTools(Assert.Single(server.Requests))));
+        Assert.Empty(Approvals(host));
         Assert.Empty(shell.Calls);
-        Assert.Contains("Denied", server.Requests[1].GetRawText(), StringComparison.Ordinal);
-        Assert.Contains("Completed", server.Requests[1].GetRawText(), StringComparison.Ordinal);
-        var audit = Approvals(host);
-        Assert.All(audit, entry =>
-        {
-            Assert.True(Has(entry, "toolName", "office"));
-            Assert.True(Has(entry, "toolSource", "Octopus"));
-            Assert.False(string.IsNullOrWhiteSpace(entry.GetProperty("argumentsHash").GetString()));
-            Assert.False(entry.TryGetProperty("arguments", out _));
-        });
-        Assert.Contains(audit, e => Has(e, "callId", "reject") && Has(e, "status", "Denied"));
-        Assert.True(Has(Assert.Single(audit, e => Has(e, "kind", "started")), "callId", "approve"));
-        Assert.Contains(audit, e => Has(e, "kind", "finished") && Has(e, "status", "Completed"));
+        Assert.False(File.Exists(Path.Combine(host.Root, "project", "report.docx")));
     }
 
     [Fact]

@@ -5,6 +5,7 @@ using Octopus.App.AgentGui.InProcess;
 using Octopus.App.AgentGui.Live;
 using Octopus.App.Localization;
 using Octopus.FreeHand;
+using Octopus.InProcessAgents;
 using Octopus.Plugins.Skills;
 using Octopus.Runtime.AiAgent;
 
@@ -21,7 +22,7 @@ internal sealed record AiAgentTurnContext(
 
 // The MCP client belongs to the live session. The catalog and dispatch table belong to a single turn.
 internal sealed class AiAgentSessionServices(
-    AiAgentResources resources, string directory, AiAgentMcpSession mcp, Action<AiAgentResourceSnapshot> publishResources) : IAsyncDisposable
+    AiAgentResources resources, string directory, AiAgentMcpSession mcp, Action<AiAgentResourceSnapshot, bool> publishResources) : IAsyncDisposable
 {
     private const int InstructionLimit = 124_000;
     private static readonly AgentTool LoadSkill = new("load_skill",
@@ -38,10 +39,11 @@ internal sealed class AiAgentSessionServices(
     {
         cancellationToken.ThrowIfCancellationRequested();
         var desktop = definition.AllowsContext("desktop");
-        var loadSkills = definition.AllowsTool(LoadSkill.Name);
-        var snapshot = desktop ? resources.Discover(directory)
+        var useSystemSkills = input.SkillSelection.Contains(AwComposerState.SystemSkills);
+        var loadSkills = useSystemSkills && definition.AllowsTool(LoadSkill.Name);
+        var snapshot = desktop ? resources.Discover(directory, includeSkills: useSystemSkills)
             : new AiAgentResourceSnapshot(directory, loadSkills ? resources.DiscoverSkills(directory) : [], []);
-        publishResources(snapshot);
+        publishResources(snapshot, useSystemSkills);
         var instructions = new StringBuilder();
         foreach (var fragment in snapshot.Memory)
         {
@@ -49,7 +51,13 @@ internal sealed class AiAgentSessionServices(
         }
         if (desktop && input.RoleInstructions is { Length: > 0 } role) instructions.Append("\n\n").Append(role);
         if (desktop && input.PluginContext is { Length: > 0 } context) instructions.Append("\n\n[Plugin context]\n").Append(context);
-        foreach (var id in desktop ? input.Skills.Distinct(StringComparer.Ordinal) : [])
+        if (desktop && input.SkillSelection.Any(name => name != AwComposerState.SystemSkills) && definition.AllowsTool(OfficeTool.Name))
+        {
+            var guides = await OfficeSkillCatalog.InstructionsAsync(input.SkillSelection, input.BuiltInSelection.Contains(OfficeTool.Name),
+                cancellationToken).ConfigureAwait(false);
+            instructions.Append("\n\n").Append(guides);
+        }
+        foreach (var id in desktop && useSystemSkills ? input.Skills.Distinct(StringComparer.Ordinal) : [])
         {
             cancellationToken.ThrowIfCancellationRequested();
             var skill = resources.Load(snapshot, id);
@@ -90,6 +98,7 @@ internal sealed class AiAgentSessionServices(
         {
             if (request.Tool.Name == LoadSkill.Name)
             {
+                if (!loadSkills) return null;
                 var id = request.Arguments.GetProperty("id").GetString();
                 var path = request.Arguments.TryGetProperty("resource", out var value) ? value.GetString() : null;
                 if (string.IsNullOrEmpty(id)) return null;

@@ -23,6 +23,98 @@ public sealed class AiAgentIntegrationTests
 {
     private const string AgentId = "aiagent";
 
+    [Theory]
+    [InlineData(ProviderProtocol.OpenAIChat)]
+    [InlineData(ProviderProtocol.OpenAIResponses)]
+    public async Task SystemSkillsRequireOptInAndDisablingThemIgnoresStaleSkillIds(ProviderProtocol protocol)
+    {
+        var ct = TestContext.Current.CancellationToken;
+        using var host = await StartAsync(ct, bashMissing: true);
+        var project = await ProjectAsync(host, ct);
+        var worktree = AddWorktree(host, project);
+        var skillId = await ResourcesAsync(worktree.Path, ct);
+        var chat = protocol == ProviderProtocol.OpenAIChat;
+        await using var server = new LocalSseFixture(Reply(chat, "one"), Reply(chat, "two"), Reply(chat, "three"))
+        {
+            RequestPath = chat ? "/v1/chat/completions" : "/v1/responses",
+        };
+        var (controller, _) = await OpenAsync(host, server, protocol, worktree.Id, ct);
+        var composer = controller.State.Composer;
+        Assert.Empty(composer.SelectedAgentSkills);
+        await controller.SendPromptAsync("first turn", cancellationToken: ct);
+        AssertOnlyMemory(Assert.Single(server.Requests));
+
+        composer.SetAgentSkill(AwComposerState.SystemSkills, true);
+        var payload = new AwComposerSendPayload("use my selection", [], "default", null, "m", PermissionModes.Default,
+            0, false, false, Skills: [skillId]);
+        await controller.SendPromptAsync(payload, cancellationToken: ct);
+        var enabled = server.Requests[1];
+        Assert.Equal("load_skill", Assert.Single(ToolNames(enabled)));
+        Assert.Contains("Test editor skill", enabled.GetRawText(), StringComparison.Ordinal);
+        Assert.Contains("SELECTED_SKILL_BODY", enabled.GetRawText(), StringComparison.Ordinal);
+        Assert.DoesNotContain("ON_DEMAND_RESOURCE", enabled.GetRawText(), StringComparison.Ordinal);
+
+        composer.SetAgentSkill(AwComposerState.SystemSkills, false);
+        // A restored draft can carry both a still-valid skill and an ID whose source has since disappeared.
+        await controller.SendPromptAsync(payload with { Text = "without skills", Skills = [skillId, "missing-skill"] }, cancellationToken: ct);
+        AssertOnlyMemory(server.Requests[2]);
+
+        static void AssertOnlyMemory(JsonElement request)
+        {
+            Assert.Empty(ToolNames(request));
+            var body = request.GetRawText();
+            Assert.Contains("WORKTREE_MEMORY", body, StringComparison.Ordinal);
+            Assert.Contains("WORKTREE_RULE", body, StringComparison.Ordinal);
+            Assert.DoesNotContain("load_skill", body, StringComparison.Ordinal);
+            Assert.DoesNotContain("Test editor skill", body, StringComparison.Ordinal);
+            Assert.DoesNotContain("SELECTED_SKILL_BODY", body, StringComparison.Ordinal);
+            Assert.DoesNotContain("office create sales.xlsx", body, StringComparison.Ordinal);
+        }
+    }
+
+    [Fact]
+    public async Task InlineOfficeGuidesFollowTheSubmittedSelectionWithoutGrantingToolAccess()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        using var host = await StartAsync(ct, bashMissing: true);
+        var project = await ProjectAsync(host, ct);
+        var worktree = AddWorktree(host, project);
+        await using var server = new LocalSseFixture(Reply(true, "one"), Reply(true, "two"), Reply(true, "three"));
+        var (controller, _) = await OpenAsync(host, server, ProviderProtocol.OpenAIChat, worktree.Id, ct);
+        var composer = controller.State.Composer;
+        composer.SetAgentSkill("office-xlsx", true);
+        var queued = controller.State.EnqueuePrompt(new("explain a workbook", [], "default", null, "m", PermissionModes.Default, 0, false, false));
+        composer.SetAgentSkill("office-financial-model", true);
+        composer.SetBuiltInTool("office", true);
+
+        composer.SetAgentSkill(AwComposerState.SystemSkills, true);
+        await controller.SendQueuedNowAsync(queued.Id, ct);
+        Assert.True(composer.SystemSkillsEnabled);
+        Assert.NotEmpty(composer.MentionPicker.AiAgentSkills ?? []);
+        composer.SetAgentSkill(AwComposerState.SystemSkills, false);
+        var advice = Assert.Single(server.Requests);
+        Assert.Empty(ToolNames(advice));
+        Assert.Contains("office create sales.xlsx", advice.GetRawText(), StringComparison.Ordinal);
+        Assert.Contains("office tool is disabled", advice.GetRawText(), StringComparison.Ordinal);
+        Assert.DoesNotContain("office create forecast.xlsx", advice.GetRawText(), StringComparison.Ordinal);
+
+        await controller.SendPromptAsync("plan a forecast", cancellationToken: ct);
+        var combined = server.Requests[1];
+        Assert.Equal("office", Assert.Single(ToolNames(combined)));
+        Assert.Contains("office create sales.xlsx", combined.GetRawText(), StringComparison.Ordinal);
+        Assert.Contains("office create forecast.xlsx", combined.GetRawText(), StringComparison.Ordinal);
+        Assert.DoesNotContain("office create metrics.xlsx", combined.GetRawText(), StringComparison.Ordinal);
+        Assert.DoesNotContain("office tool is disabled", combined.GetRawText(), StringComparison.Ordinal);
+
+        composer.SetAgentSkill("office-xlsx", false);
+        composer.SetAgentSkill("office-financial-model", false);
+        await controller.SendPromptAsync("continue without guides", cancellationToken: ct);
+        var toolsOnly = server.Requests[2];
+        Assert.Equal("office", Assert.Single(ToolNames(toolsOnly)));
+        Assert.DoesNotContain("office create sales.xlsx", toolsOnly.GetRawText(), StringComparison.Ordinal);
+        Assert.DoesNotContain("office create forecast.xlsx", toolsOnly.GetRawText(), StringComparison.Ordinal);
+    }
+
     [Fact]
     public async Task OfficeCreatesDocumentsInTheSelectedWorktreeWithoutBash()
     {
@@ -34,8 +126,13 @@ public sealed class AiAgentIntegrationTests
         await using var server = new LocalSseFixture(request, Reply(true, "created"));
         var (controller, _) = await OpenAsync(host, server, ProviderProtocol.OpenAIChat, worktree.Id, ct);
         controller.State.Composer.SetBuiltInTool("office", true);
+        controller.State.Composer.SetAgentSkill("office-docx", true);
         var turn = controller.SendPromptAsync("draft a report", cancellationToken: ct);
         var card = await CardAsync(controller, turn, ct);
+        var initial = Assert.Single(server.Requests);
+        Assert.Equal("office", Assert.Single(ToolNames(initial)));
+        Assert.Contains("office create readiness.docx", initial.GetRawText(), StringComparison.Ordinal);
+        Assert.DoesNotContain("office create sales.xlsx", initial.GetRawText(), StringComparison.Ordinal);
         Assert.Equal("office", card.ToolName);
         Assert.Equal("""["office","create","draft report.docx"]""", card.ToolArguments);
         Assert.True(controller.Bridge.TryApprove(card.Id));
@@ -61,6 +158,7 @@ public sealed class AiAgentIntegrationTests
         var (controller, _) = await OpenAsync(host, server, ProviderProtocol.OpenAIChat, worktree.Id, ct);
         var composer = controller.State.Composer;
         Assert.Equal("bash", Assert.Single(composer.SelectedBuiltInTools));
+        composer.SetAgentSkill(AwComposerState.SystemSkills, true);
         composer.SetBuiltInTool("bash", false);
         composer.SetBuiltInTool("read_file", true);
         composer.SetBuiltInTool("write_file", true);
@@ -70,8 +168,7 @@ public sealed class AiAgentIntegrationTests
         var denied = await CardAsync(controller, first, ct);
         Assert.Equal("write_file", denied.ToolName);
         Assert.Contains("report.txt", denied.ToolArguments, StringComparison.Ordinal);
-        var tools = Assert.Single(server.Requests).GetProperty("tools").EnumerateArray()
-            .Select(static tool => tool.GetProperty("function").GetProperty("name").GetString()).ToArray();
+        var tools = ToolNames(Assert.Single(server.Requests));
         Assert.Contains("read_file", tools);
         Assert.Contains("write_file", tools);
         Assert.Contains("load_skill", tools);
@@ -128,6 +225,7 @@ public sealed class AiAgentIntegrationTests
             },
         };
         var (controller, view) = await OpenAsync(host, server, protocol, item.Id, ct);
+        controller.State.Composer.SetAgentSkill(AwComposerState.SystemSkills, true);
         var sessionId = controller.SessionId;
         Assert.NotNull(sessionId);
         Assert.StartsWith("ai-", sessionId, StringComparison.Ordinal);
@@ -250,6 +348,7 @@ public sealed class AiAgentIntegrationTests
         await File.WriteAllTextAsync(Path.Combine(roles, "reader.agent.md"), "READER_INSTRUCTIONS", ct);
         await using var server = new LocalSseFixture(Reply(true, "one"), Reply(true, "two"), Reply(true, "three"), Reply(true, "four"));
         var (controller, _) = await OpenAsync(host, server, ProviderProtocol.OpenAIChat, root.Id, ct);
+        controller.State.Composer.SetAgentSkill(AwComposerState.SystemSkills, true);
         var input = new AwComposerSendPayload("check the notes", [], "default", "writer", "m", PermissionModes.Default,
             0, false, false, Skills: [id]);
         await controller.SendPromptAsync(input, cancellationToken: ct);
@@ -320,6 +419,7 @@ public sealed class AiAgentIntegrationTests
         await using var server = new LocalSseFixture(skillRequest, Reply(true, "handled"), skillRequest, Reply(true, "rejected"),
             skillRequest, Reply(true, "read"));
         var (controller, _) = await OpenAsync(host, server, ProviderProtocol.OpenAIChat, root.Id, ct);
+        controller.State.Composer.SetAgentSkill(AwComposerState.SystemSkills, true);
         var send = controller.SendPromptAsync("inspect", cancellationToken: ct);
         var card = await CardAsync(controller, send, ct);
         Assert.True(controller.State.Composer.InProcessBashMissing);
@@ -464,10 +564,13 @@ public sealed class AiAgentIntegrationTests
 
     private static string Reply(bool chat, string text) => chat ? Text(text) + Finish("stop") : ResponseText(text);
 
+    private static string?[] ToolNames(JsonElement request) =>
+        request.TryGetProperty("tools", out var tools) && tools.ValueKind == JsonValueKind.Array
+            ? tools.EnumerateArray().Select(static t => (t.TryGetProperty("function", out var f) ? f : t).GetProperty("name").GetString()).ToArray()
+            : [];
+
     private static string McpName(JsonElement request) =>
-        request.GetProperty("tools").EnumerateArray()
-            .Select(t => (t.TryGetProperty("function", out var f) ? f : t).GetProperty("name").GetString())
-            .FirstOrDefault(name => name?.StartsWith("mcp_", StringComparison.Ordinal) == true) ?? "missing_tool";
+        ToolNames(request).FirstOrDefault(name => name?.StartsWith("mcp_", StringComparison.Ordinal) == true) ?? "missing_tool";
 
     private static McpServerRecord DocsServer(string bash) => new()
     {

@@ -13,6 +13,7 @@
         <ProjectReference Include="../../third_party/officecli/src/officecore/officecore.csproj" />
     </ItemGroup>
     <ItemGroup>
+        <EmbeddedResource Include="Office/Skills/*.md" LogicalName="OfficeSkills.%(Filename).md" WithCulture="false" />
         <EmbeddedResource Include="../../third_party/officecli/schemas/help/**/*.json"
                           LogicalName="OfficeHelp.%(RecursiveDir)%(Filename)%(Extension)" WithCulture="false" />
         <None Include="../../third_party/officecli/LICENSE" Link="OfficeCLI.LICENSE.txt" CopyToOutputDirectory="PreserveNewest" />

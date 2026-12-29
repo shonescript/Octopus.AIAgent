@@ -2631,6 +2631,7 @@ public sealed partial class AwAcpSessionController : ICollabSessionBridge, IAsyn
         CancellationToken cancellationToken)
     {
         var builtInSelection = sourcePayload?.BuiltInSelection ?? State.Composer.SelectedBuiltInTools;
+        var skillSelection = sourcePayload?.SkillSelection ?? State.Composer.SelectedAgentSkills;
         Interlocked.Increment(ref _promptSendInFlight);
         var promptInFlightHeld = true;
         RecordActivity();
@@ -2796,7 +2797,7 @@ public sealed partial class AwAcpSessionController : ICollabSessionBridge, IAsyn
             var acpAttachments = ConvertAttachments(attachments);
             var submission = isInProcess
                 ? InProcessSubmission.Create(AwTimelineMessageItem.StripInternalPromptWrappers(visibleText), wirePrompt,
-                    acpAttachments, builtInSelection)
+                    acpAttachments, builtInSelection, skillSelection)
                 : null;
             if (submission is not null && State.Composer.IsAiAgent)
             {

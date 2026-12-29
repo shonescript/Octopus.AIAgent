@@ -27,23 +27,23 @@ public sealed class FreeHandTranscriptTests : IDisposable
     [Theory]
     [InlineData(FreeHandProtocol.ChatCompletions)]
     [InlineData(FreeHandProtocol.Responses)]
-    public async Task OfficeUsesTheHostWithoutBashAndItsHistorySurvivesRestoreWhenDisabled(FreeHandProtocol protocol)
+    public async Task ReadFileUsesTheHostWithoutBashAndItsHistorySurvivesRestoreWhenDisabled(FreeHandProtocol protocol)
     {
         var token = TestContext.Current.CancellationToken;
         await FreeHandContext.EnsureAsync(DirectoryPath, "session", create: true, token);
         var turn = Turn with
         {
             Protocol = protocol,
-            OfficeAvailable = true,
+            LocalTools = ["read_file", "office"],
             BashAvailable = false,
             Tools = [new("load_skill", "Extra tool", JsonElement.Parse("""{"type":"object"}"""), "test")],
             SanitizeToolText = static text => text.Replace("sensitive", "[clean]", StringComparison.Ordinal),
         };
-        const string args = """{"command":"office view report.docx text"}""";
+        const string args = """{"path":"project-notes.txt"}""";
         var responses = protocol == FreeHandProtocol.Responses;
         var call = responses
-            ? ResponseStart + ResponseFunction(0, "inspect", args, out var item, "office") + ResponseCompleted(item)
-            : Call(id: "inspect", name: "office", arguments: args) + Finish("tool_calls");
+            ? ResponseStart + ResponseFunction(0, "inspect", args, out var item, "read_file") + ResponseCompleted(item)
+            : Call(id: "inspect", name: "read_file", arguments: args) + Finish("tool_calls");
         var answer = responses ? ResponseText("done") : Text("done") + Finish("stop");
         await using var server = new LocalSseFixture(call, answer, answer)
         {
@@ -54,25 +54,26 @@ public sealed class FreeHandTranscriptTests : IDisposable
 
         var tool = Assert.Single(server.Requests[0].GetProperty("tools").EnumerateArray());
         var declaration = responses ? tool : tool.GetProperty("function");
-        Assert.Equal("office", declaration.GetProperty("name").GetString());
+        Assert.Equal("read_file", declaration.GetProperty("name").GetString());
+        Assert.DoesNotContain("Use the office tool", server.Requests[0].GetRawText());
         var properties = declaration.GetProperty("parameters").GetProperty("properties");
-        Assert.Equal("string", properties.GetProperty("command").GetProperty("anyOf")[0].GetProperty("type").GetString());
+        Assert.Equal("string", properties.GetProperty("path").GetProperty("type").GetString());
         var request = Assert.Single(host.Tools);
-        Assert.Same(OfficeTool.Declaration, request.Tool);
+        Assert.Same(TextFileTools.Read.Declaration, request.Tool);
         Assert.Equal(turn.TurnId, request.TurnId);
         Assert.Equal("inspect", request.CallId);
         Assert.True(JsonElement.DeepEquals(JsonElement.Parse(args), request.Arguments));
         var saved = await File.ReadAllTextAsync(Transcript, token);
         Assert.DoesNotContain("sensitive", saved);
         var recorded = JsonElement.Parse(saved).GetProperty("items")[1].GetProperty("tools")[0].GetProperty("tool");
-        Assert.Equal("office", recorded.GetProperty("name").GetString());
+        Assert.Equal("read_file", recorded.GetProperty("name").GetString());
         Assert.Equal("Octopus", recorded.GetProperty("source").GetString());
         await File.WriteAllTextAsync(Transcript, "{", token);
         await FreeHandContext.RestoreBackupAsync(DirectoryPath, "session", token);
         await FreeHandContext.EnsureAsync(DirectoryPath, "session", create: false, token);
         Assert.Equal(saved, await File.ReadAllTextAsync(Transcript, token));
 
-        var next = turn with { TurnId = Guid.NewGuid(), WirePrompt = "next", OfficeAvailable = false };
+        var next = turn with { TurnId = Guid.NewGuid(), WirePrompt = "next", LocalTools = [] };
         await new FreeHandLoop().RunAsync(server.Endpoint, null, next, host, token);
         Assert.Empty(host.Calls);
         Assert.Single(host.Tools);
@@ -82,10 +83,44 @@ public sealed class FreeHandTranscriptTests : IDisposable
         {
             var history = body.GetProperty(responses ? "input" : "messages").GetRawText();
             Assert.Contains("inspect", history);
-            Assert.Contains("office view report.docx text", history);
+            Assert.Contains("project-notes.txt", history);
             Assert.Contains("result-[clean]", history);
             Assert.DoesNotContain("sensitive", history);
         });
+    }
+
+    [Theory]
+    [InlineData(FreeHandProtocol.ChatCompletions)]
+    [InlineData(FreeHandProtocol.Responses)]
+    public async Task HistoricalOfficeResultsRemainReadableWithoutEnablingNewCalls(FreeHandProtocol protocol)
+    {
+        var token = TestContext.Current.CancellationToken;
+        await FreeHandContext.EnsureAsync(DirectoryPath, "session", create: true, token);
+        const string items = """
+            [{"role":"user","content":"Inspect this report."},{"role":"assistant","content":"","tools":[
+              {"tool":{"turnId":"684e0631-403b-402f-80f4-4b3168e916be","callId":"legacy-office","name":"office","source":"Octopus",
+                       "arguments":{"command":"office view report.docx text"}},"result":"Original report content"}
+            ]}]
+            """;
+        await File.WriteAllTextAsync(Transcript, EmptyDocument.Replace("[]", items, StringComparison.Ordinal), token);
+        var responses = protocol == FreeHandProtocol.Responses;
+        await using var server = new LocalSseFixture(responses ? ResponseText("done") : Text("done") + Finish("stop"))
+        {
+            RequestPath = responses ? "/v1/responses" : "/v1/chat/completions",
+        };
+        var turn = Turn with { Protocol = protocol, BashAvailable = false, OfficeAvailable = true };
+        var host = new EditingHost((_, _) => Task.CompletedTask);
+        await new FreeHandLoop().RunAsync(server.Endpoint, null, turn, host, token);
+
+        Assert.Empty(host.Calls);
+        Assert.Empty(host.Tools);
+        var body = Assert.Single(server.Requests);
+        Assert.False(body.TryGetProperty("tools", out var tools) && tools.ValueKind == JsonValueKind.Array && tools.GetArrayLength() > 0);
+        var history = body.GetProperty(responses ? "input" : "messages").GetRawText();
+        Assert.Contains("legacy-office", history);
+        Assert.Contains("office view report.docx text", history);
+        Assert.Contains("Original report content", history);
+        Assert.Contains("legacy-office", await File.ReadAllTextAsync(Backup, token));
     }
 
     [Theory]

@@ -541,28 +541,29 @@ public sealed class AgentGuiAwTests
         var root = mounted.Root.RootElement;
         Assert.Equal("bash", Assert.Single(state.SelectedBuiltInTools));
         ClickElement(mounted, Assert.IsType<Element>(FindBySlot(root, "composer-tools-trigger")));
-        session.PumpFrames(4);
+        SettleComposerPopover(session);
         var panel = Assert.IsType<Element>(FindBySlot(root, "composer-tools-popover"));
         var rows = FindAllBySlot(panel, "composer-tool-choice");
-        Assert.Equal(["bash", "read_file", "write_file", "edit_file", "list_directory", "glob", "grep", "office"],
-            rows.Select(row => row.GetAttribute("data-tool")));
+        var common = new[] { "bash", "read_file", "write_file", "edit_file", "list_directory", "glob", "grep" };
+        Assert.Equal(agent == "aiagent" ? [.. common, "office"] : common, rows.Select(row => row.GetAttribute("data-tool")));
+        Assert.Equal(agent == "aiagent", FindBySlot(root, "composer-skills-trigger") is not null);
         Assert.Equal("bash", Assert.Single(rows, row => row.GetAttribute("data-selected") == "true").GetAttribute("data-tool"));
         Assert.All(rows, row => Assert.InRange(row.GetBoundingRect().Height, 28f, 42f));
         Toggle("read_file");
-        Toggle("office", checkbox: true);
+        Toggle("edit_file", checkbox: true);
         Toggle("bash");
-        Assert.True(state.SelectedBuiltInTools.SetEquals(["read_file", "office"]));
+        Assert.True(state.SelectedBuiltInTools.SetEquals(["read_file", "edit_file"]));
         Assert.True(view.EnqueueCurrentDraft());
         Assert.NotNull(queued);
         state.SetBuiltInTool("read_file", false);
-        state.SetBuiltInTool("office", false);
+        state.SetBuiltInTool("edit_file", false);
         state.InputText = "second";
         Assert.True(view.Submit());
         Assert.NotNull(sent);
         Assert.NotNull(sent.BuiltInSelection);
         Assert.Empty(sent.BuiltInSelection);
         Assert.NotNull(queued.BuiltInSelection);
-        Assert.True(queued.BuiltInSelection.SetEquals(["read_file", "office"]));
+        Assert.True(queued.BuiltInSelection.SetEquals(["read_file", "edit_file"]));
         Assert.Equal("bash", Assert.Single(new AwComposerState { AgentId = agent }.SelectedBuiltInTools));
 
         void Toggle(string name, bool checkbox = false)
@@ -575,12 +576,60 @@ public sealed class AgentGuiAwTests
     }
 
     [Fact]
+    public void AiAgent_skill_picker_starts_empty_and_keeps_queued_choices_independent_from_tools_and_later_changes()
+    {
+        using var session = AwTestApp.Fresh();
+        var state = new AwComposerState { AgentId = "aiagent", InProcessModelReady = true, InputText = "first" };
+        AwComposerSendPayload? queued = null;
+        AwComposerSendPayload? sent = null;
+        var view = new AwAgentComposerView { State = state, IsCompact = true, OnEnqueue = p => queued = p, OnSend = p => sent = p };
+        using var mounted = session.MountNode(view, new Size(580, 650));
+        var root = mounted.Root.RootElement;
+        Assert.Empty(state.SelectedAgentSkills);
+        ClickElement(mounted, Assert.IsType<Element>(FindBySlot(root, "composer-skills-trigger")));
+        SettleComposerPopover(session);
+        var panel = Assert.IsType<Element>(FindBySlot(root, "composer-skills-popover"));
+        var rows = FindAllBySlot(panel, "composer-skill-choice");
+        Assert.Equal(["system", "office", "office-docx", "office-word-form", "office-academic-paper", "office-xlsx",
+            "office-data-dashboard", "office-financial-model", "office-pptx", "office-pitch-deck", "morph-ppt", "morph-ppt-3d"],
+            rows.Select(row => row.GetAttribute("data-skill")));
+        Assert.All(rows, row => Assert.Equal("false", row.GetAttribute("data-selected")));
+        Toggle("system");
+        Toggle("office-docx", checkbox: true);
+        Toggle("morph-ppt-3d");
+        Assert.True(state.SelectedAgentSkills.SetEquals(["system", "office-docx", "morph-ppt-3d"]));
+        Assert.True(state.CanUseSkills);
+        Assert.True(view.EnqueueCurrentDraft());
+        Assert.NotNull(queued);
+        Toggle("system");
+        Toggle("office-docx");
+        Assert.False(state.CanUseSkills);
+        state.InputText = "second";
+        Assert.True(view.Submit());
+        Assert.NotNull(sent);
+        Assert.NotNull(sent.SkillSelection);
+        Assert.Equal("morph-ppt-3d", Assert.Single(sent.SkillSelection));
+        Assert.NotNull(queued.SkillSelection);
+        Assert.True(queued.SkillSelection.SetEquals(["system", "office-docx", "morph-ppt-3d"]));
+        Assert.Equal("bash", Assert.Single(state.SelectedBuiltInTools));
+
+        void Toggle(string name, bool checkbox = false)
+        {
+            var row = Assert.Single(FindAllBySlot(root, "composer-skill-choice"), item => item.GetAttribute("data-skill") == name);
+            ClickElement(mounted, checkbox ? row.Children[0] : row);
+            session.PumpFrames(3);
+            Assert.NotNull(FindBySlot(root, "composer-skills-popover"));
+        }
+    }
+
+    [Fact]
     public void External_agent_composer_does_not_offer_in_process_tools()
     {
         using var session = AwTestApp.Fresh();
         var state = new AwComposerState { AgentId = "claude" };
         using var mounted = session.MountNode(new AwAgentComposerView { State = state }, new Size(760, 420));
         Assert.Null(FindBySlot(mounted.Root.RootElement, "composer-tools-trigger"));
+        Assert.Null(FindBySlot(mounted.Root.RootElement, "composer-skills-trigger"));
     }
 
     [Fact]
@@ -1271,6 +1320,14 @@ public sealed class AgentGuiAwTests
         var results = new List<Element>();
         CollectBySlot(root, slotName, results);
         return results;
+    }
+
+    private static void SettleComposerPopover(AwTestSession session)
+    {
+        // Arc animates the popover on the wall clock. Hit-test the checkbox after its final position is rendered.
+        session.PumpFrames(4);
+        Thread.Sleep(220);
+        session.PumpFrames(3);
     }
 
     private static void ClickElement(AwMountedNodeHandle handle, Element element)

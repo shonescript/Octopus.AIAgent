@@ -3165,7 +3165,7 @@ public sealed partial class AwMentionPickerState : ObservableObject
     internal Action? RefreshAiAgentResources { get; set; }
     internal IReadOnlyList<AwMentionRow>? AiAgentSkills { get; private set; }
 
-    internal void SetAiAgentSkills(IReadOnlyList<AwMentionRow> skills)
+    internal void SetAiAgentSkills(IReadOnlyList<AwMentionRow>? skills)
     {
         AiAgentSkills = skills;
         if (IsOpen) NotifyDerivedProperties();
@@ -4838,16 +4838,59 @@ public sealed partial class AwComposerState : ObservableObject
     internal bool IsInProcess => InProcessAgent.IsBuiltIn(AgentId);
 
     internal ImmutableHashSet<string> SelectedBuiltInTools { get; private set; } = BuiltInTools.DefaultSelection;
+    internal const string SystemSkills = "system";
+    internal ImmutableHashSet<string> SelectedAgentSkills { get; private set; } = [];
+    internal bool SystemSkillsEnabled => IsAiAgent && SelectedAgentSkills.Contains(SystemSkills);
+
+    partial void OnAgentIdChanged(string? oldValue, string newValue)
+    {
+        if (!InProcessAgent.IsBuiltIn(oldValue) && !IsInProcess) return;
+        if (string.Equals(oldValue?.Trim(), newValue.Trim(), StringComparison.OrdinalIgnoreCase)) return;
+        SelectedBuiltInTools = BuiltInTools.DefaultSelection;
+        SelectedAgentSkills = [];
+        MentionPicker.OffersSkills = _allowSkills && !IsInProcess;
+        MentionPicker.SetAiAgentSkills(IsAiAgent ? [] : null);
+        SetSkills(null);
+    }
+
+    internal void SetAgentSkill(string name, bool enabled)
+    {
+        if (!IsAiAgent || SelectedAgentSkills.Contains(name) == enabled
+            || (name != SystemSkills && !OfficeSkillCatalog.All.Any(skill => skill.Frontmatter.Name == name)))
+        {
+            return;
+        }
+
+        SelectedAgentSkills = enabled ? SelectedAgentSkills.Add(name) : SelectedAgentSkills.Remove(name);
+        if (name == SystemSkills)
+        {
+            MentionPicker.OffersSkills = enabled && _allowSkills;
+            if (enabled)
+            {
+                MentionPicker.RefreshAiAgentResources?.Invoke();
+            }
+            else
+            {
+                SetSkills(null);
+                MentionPicker.SetAiAgentSkills([]);
+            }
+        }
+        OnPropertyChanged(nameof(SelectedAgentSkills));
+    }
 
     internal void SetBuiltInTool(string name, bool enabled)
     {
-        if (!IsInProcess || !BuiltInTools.IsReserved(name) || SelectedBuiltInTools.Contains(name) == enabled) return;
+        if (!IsInProcess || !BuiltInTools.ForAgent(IsAiAgent).Contains(name) || SelectedBuiltInTools.Contains(name) == enabled) return;
         SelectedBuiltInTools = enabled ? SelectedBuiltInTools.Add(name) : SelectedBuiltInTools.Remove(name);
         OnPropertyChanged(nameof(SelectedBuiltInTools));
     }
 
     internal AwComposerSendPayload CaptureBuiltInSelection(AwComposerSendPayload payload) =>
-        IsInProcess && payload.BuiltInSelection is null ? payload with { BuiltInSelection = SelectedBuiltInTools } : payload;
+        IsInProcess && (payload.BuiltInSelection is null || payload.SkillSelection is null) ? payload with
+        {
+            BuiltInSelection = payload.BuiltInSelection ?? SelectedBuiltInTools,
+            SkillSelection = payload.SkillSelection ?? SelectedAgentSkills,
+        } : payload;
 
     private bool _inProcessFullAllowed = true;
 
@@ -5439,6 +5482,7 @@ public sealed partial class AwComposerState : ObservableObject
             : string.Join(" · ", snapshot.Memory.Select(static item => item.Source));
         ContextSourceDetails = string.Join(Environment.NewLine, new[] { AppLangResources.Get(AppLangResourceKind.AiAgentSources), ContextSources }
             .Concat(snapshot.Notices));
+        if (!SystemSkillsEnabled) return;
         MentionPicker.SetAiAgentSkills(snapshot.Skills.Select(skill => new AwMentionRow(
             "skill-" + skill.Id, "/" + skill.Name, "/" + skill.Name, AwMentionCategory.Skills,
             Subtitle: skill.Description, BadgeText: AiAgentResources.SkillSourceLabel(skill), IsBuiltIn: true, SkillName: skill.Id)).ToList());
@@ -5456,11 +5500,16 @@ public sealed partial class AwComposerState : ObservableObject
     /// <summary>Stable references to skills selected for the next message.</summary>
     public IReadOnlyList<string> Skills { get; private set; } = [];
 
-    /// <summary>False where the agent runs on another computer: the files of a skill are on this one.</summary>
+    private bool _allowSkills = true;
+
     public bool CanUseSkills
     {
         get => MentionPicker.OffersSkills;
-        set => MentionPicker.OffersSkills = value;
+        set
+        {
+            _allowSkills = value;
+            MentionPicker.OffersSkills = value && (!IsInProcess || SystemSkillsEnabled);
+        }
     }
 
     public void SetSkills(IEnumerable<string>? skills)
@@ -6012,8 +6061,9 @@ public sealed record AwComposerSendPayload(
     IReadOnlyList<string>? Skills = null,
     IReadOnlyList<AwPluginContextMentionReference>? PluginContextMentions = null)
 {
-    // Capture at submit time. Later picker changes must not grant extra tools to an already queued message.
+    // Null means use the current selection. An empty snapshot keeps a queued message opted out.
     internal ImmutableHashSet<string>? BuiltInSelection { get; init; }
+    internal ImmutableHashSet<string>? SkillSelection { get; init; }
 }
 
 /// <summary>

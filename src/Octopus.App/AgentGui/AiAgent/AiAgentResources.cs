@@ -31,10 +31,13 @@ public sealed class AiAgentResources(
     IPluginCatalog plugins,
     IPluginStateStore pluginState)
 {
-    public AiAgentResourceSnapshot Discover(string? projectRoot)
+    public AiAgentResourceSnapshot Discover(string? projectRoot, bool includeSkills = true)
     {
         var preview = PreviewMemory(projectRoot);
-        return new AiAgentResourceSnapshot(projectRoot, DiscoverSkills(projectRoot), preview.Memory) { Notices = preview.Notices };
+        return new AiAgentResourceSnapshot(projectRoot, includeSkills ? DiscoverSkills(projectRoot) : [], preview.Memory)
+        {
+            Notices = preview.Notices,
+        };
     }
 
     internal (IReadOnlyList<AgentMemoryFragment> Memory, IReadOnlyList<string> Notices) PreviewMemory(string? projectRoot)

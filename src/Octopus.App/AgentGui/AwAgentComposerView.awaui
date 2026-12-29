@@ -506,7 +506,7 @@
                                     <text class="aw-composer-settings-desc">@AppLangResources.Get(AppLangResourceKind.BuiltInToolsHint)</text>
                                 </div>
                                 <div class="aw-composer-settings-divider"></div>
-                                @foreach (var name in BuiltInTools.Names)
+                                @foreach (var name in BuiltInTools.ForAgent(State.IsAiAgent))
                                 {
                                     var tool = name;
                                     var enabled = State.SelectedBuiltInTools.Contains(tool);
@@ -519,6 +519,56 @@
                                         </div>
                                         <text class="aw-composer-settings-label">@BuiltInToolLabel(tool)</text>
                                         <text class="aw-composer-tool-name">@tool</text>
+                                    </div>
+                                }
+                            </div>
+                        </PopoverContent>
+                    </Popover>
+                }
+
+                @if (State.IsAiAgent)
+                {
+                    <Popover Open="@IsSkillPickerOpen" OpenChanged="HandleSkillPickerOpenChanged">
+                        <PopoverTrigger>
+                            <span class="@(IsSkillPickerOpen ? "aw-composer-chip open" : "aw-composer-chip")"
+                                  data-slot="composer-skills-trigger"
+                                  title="@AppLangResources.Get(AppLangResourceKind.AiAgentSkills)">
+                                <Icon Document="@ArcIcons.Sparkles" Size="12px" />
+                                <text>@AppLangResources.Format(AppLangResourceKind.AgentSkillsButton, State.SelectedAgentSkills.Count)</text>
+                                <Icon Document="@ArcIcons.ChevronDown" Size="11px" />
+                            </span>
+                        </PopoverTrigger>
+                        <PopoverContent Class="@("aw-composer-popover-content")"
+                                        Side="global::AwAUI.Controls.Primitives.Side.Top"
+                                        SideOffset="6f">
+                            <div class="aw-composer-tools aw-composer-skill-picker" data-slot="composer-skills-popover">
+                                <div class="aw-composer-settings-header">
+                                    <text class="aw-composer-settings-title">@AppLangResources.Get(AppLangResourceKind.AiAgentSkills)</text>
+                                    <text class="aw-composer-settings-desc">@AppLangResources.Get(AppLangResourceKind.AgentOfficeSkillsHint)</text>
+                                </div>
+                                <div class="aw-composer-tool-row" data-slot="composer-skill-choice" data-skill="@AwComposerState.SystemSkills"
+                                     data-selected="@(State.SystemSkillsEnabled ? "true" : "false")"
+                                     @onclick="@(() => State.SetAgentSkill(AwComposerState.SystemSkills, !State.SystemSkillsEnabled))">
+                                    <div @onclick="@(e => e.StopPropagation())">
+                                        <AwA.Arc.Checkbox Checked="@State.SystemSkillsEnabled"
+                                                          CheckedChanged="@(value => State.SetAgentSkill(AwComposerState.SystemSkills, value))" />
+                                    </div>
+                                    <text class="aw-composer-settings-label">@AppLangResources.Get(AppLangResourceKind.AgentSystemSkills)</text>
+                                    <text class="aw-composer-settings-desc">@AppLangResources.Get(AppLangResourceKind.AgentSystemSkillsHint)</text>
+                                </div>
+                                <div class="aw-composer-settings-divider"></div>
+                                @foreach (var skill in OfficeSkillCatalog.All)
+                                {
+                                    var name = skill.Frontmatter.Name;
+                                    var selected = State.SelectedAgentSkills.Contains(name);
+                                    <div @key="@name" class="aw-composer-tool-row" data-slot="composer-skill-choice" data-skill="@name"
+                                         data-selected="@(selected ? "true" : "false")"
+                                         @onclick="@(() => State.SetAgentSkill(name, !selected))">
+                                        <div @onclick="@(e => e.StopPropagation())">
+                                            <AwA.Arc.Checkbox Checked="@selected" CheckedChanged="@(value => State.SetAgentSkill(name, value))" />
+                                        </div>
+                                        <text class="aw-composer-settings-label">@OfficeSkillLabel(name)</text>
+                                        <text class="aw-composer-tool-name">@name</text>
                                     </div>
                                 }
                             </div>
@@ -1223,6 +1273,9 @@
     private bool _isToolsPickerOpen;
 
     [State]
+    private bool _isSkillPickerOpen;
+
+    [State]
     private bool _isDragOver;
 
     private readonly HashSet<string> _expandedQuoteIds = new(StringComparer.Ordinal);
@@ -1278,6 +1331,22 @@
         "grep" => AppLangResourceKind.BuiltInToolGrep,
         OfficeTool.Name => AppLangResourceKind.BuiltInToolOffice,
         _ => throw new ArgumentOutOfRangeException(nameof(tool)),
+    });
+
+    private static string OfficeSkillLabel(string name) => AppLangResources.Get(name switch
+    {
+        "office" => AppLangResourceKind.OfficeSkillGeneral,
+        "office-docx" => AppLangResourceKind.OfficeSkillDocx,
+        "office-word-form" => AppLangResourceKind.OfficeSkillForm,
+        "office-academic-paper" => AppLangResourceKind.OfficeSkillPaper,
+        "office-xlsx" => AppLangResourceKind.OfficeSkillXlsx,
+        "office-data-dashboard" => AppLangResourceKind.OfficeSkillDashboard,
+        "office-financial-model" => AppLangResourceKind.OfficeSkillFinance,
+        "office-pptx" => AppLangResourceKind.OfficeSkillPptx,
+        "office-pitch-deck" => AppLangResourceKind.OfficeSkillPitch,
+        "morph-ppt" => AppLangResourceKind.OfficeSkillMorph,
+        "morph-ppt-3d" => AppLangResourceKind.OfficeSkillMorph3D,
+        _ => throw new ArgumentOutOfRangeException(nameof(name)),
     });
 
     private string InProcessNotice
@@ -2611,6 +2680,14 @@
                 return;
             }
 
+            if (IsSkillPickerOpen)
+            {
+                e.PreventDefault();
+                e.StopPropagation();
+                HandleSkillPickerOpenChanged(false);
+                return;
+            }
+
             if (IsToolsPickerOpen)
             {
                 e.PreventDefault();
@@ -3366,7 +3443,7 @@
         var activeMentions = CollectActiveMentions(rawText);
         var activePluginContextMentions = CollectActivePluginContextMentions(rawText);
         var skills = State.Skills;
-        return new AwComposerSendPayload(
+        return State.CaptureBuiltInSelection(new AwComposerSendPayload(
             Text: State.IsAiAgent ? composedText : AwBuiltinSkills.Attach(composedText, skills),
             Attachments: State.Attachments.ToList(),
             ModeId: State.SelectedModeId,
@@ -3380,10 +3457,7 @@
             Quotes: quotes,
             RawText: rawText,
             Skills: skills.Count > 0 ? skills : null,
-            PluginContextMentions: activePluginContextMentions.Count > 0 ? activePluginContextMentions : null)
-        {
-            BuiltInSelection = State.IsInProcess ? State.SelectedBuiltInTools : null,
-        };
+            PluginContextMentions: activePluginContextMentions.Count > 0 ? activePluginContextMentions : null));
     }
 
     private void ClearDraftAfterSubmit()
@@ -4380,6 +4454,12 @@
         new("on", AppLangResources.Get(AppLangResourceKind.SettingsPromptSuggestionsOn)),
         new("off", AppLangResources.Get(AppLangResourceKind.SettingsPromptSuggestionsOff)),
     ];
+
+    private void HandleSkillPickerOpenChanged(bool open)
+    {
+        IsSkillPickerOpen = open;
+        Invalidate();
+    }
 
     private void HandleToolsPickerOpenChanged(bool open)
     {

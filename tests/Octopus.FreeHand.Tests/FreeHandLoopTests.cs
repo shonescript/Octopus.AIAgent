@@ -183,18 +183,19 @@ public sealed partial class FreeHandLoopTests
 
     [Theory]
     [InlineData(false, """{"command":"office view report.docx text"}""")]
+    [InlineData(true, """{"command":"office view report.docx text"}""")]
     [InlineData(true, "{}")]
     [InlineData(true, """{"command":42}""")]
-    public async Task DisabledOrInvalidOfficeCallPreventsDispatchOfTheWholeBatch(bool available, string arguments)
+    public async Task OfficeIsNeverDeclaredOrDispatchedEvenWithTheLegacySwitch(bool available, string arguments)
     {
         var turn = _turn with { OfficeAvailable = available };
         await using var server = new LocalSseFixture(Call() + Call(1, "second", "office", arguments) + Finish("tool_calls"));
         await Assert.ThrowsAsync<InvalidDataException>(() =>
             _loop.RunAsync(server.Endpoint, null, turn, _host, TestContext.Current.CancellationToken));
         Assert.Empty(_host.Requests);
-        var names = Assert.Single(server.Requests).GetProperty("tools").EnumerateArray()
-            .Select(tool => tool.GetProperty("function").GetProperty("name").GetString());
-        Assert.Equal(available, names.Contains("office", StringComparer.Ordinal));
+        Assert.Empty(_host.Tools);
+        var tool = Assert.Single(Assert.Single(server.Requests).GetProperty("tools").EnumerateArray());
+        Assert.Equal("bash", tool.GetProperty("function").GetProperty("name").GetString());
     }
 
     [Fact]
@@ -241,6 +242,7 @@ public sealed partial class FreeHandLoopTests
     {
         internal List<(string Id, string Text)> Deltas { get; } = [];
         internal List<BashRequest> Requests { get; } = [];
+        internal List<AgentToolRequest> Tools { get; } = [];
         internal Action? AfterCall { get; init; }
         internal Action? AfterText { get; init; }
 
@@ -256,6 +258,12 @@ public sealed partial class FreeHandLoopTests
             Requests.Add(request);
             AfterCall?.Invoke();
             return Task.FromResult(new BashResult(BashStatus.Denied, null, "Declined by test host", false));
+        }
+
+        public Task<string> InvokeToolAsync(AgentToolRequest request, CancellationToken cancellationToken)
+        {
+            Tools.Add(request);
+            return Task.FromResult("Declined by test host");
         }
     }
 }

@@ -88,6 +88,7 @@ public sealed class AiAgentResourceTests : IDisposable
         var snapshot = AwAppHost.Get<AiAgentResources>().Discover(_project);
         var skill = Assert.Single(snapshot.Skills, s => s.Name == "review");
         var composer = new AwComposerState { AgentId = "aiagent" };
+        composer.SetAgentSkill(AwComposerState.SystemSkills, true);
         composer.ApplyAiAgentResources(snapshot);
         var picker = composer.MentionPicker;
         picker.PluginSlashCommandsProvider = static () =>
@@ -105,6 +106,81 @@ public sealed class AiAgentResourceTests : IDisposable
         composer.AddSkill(skill.Id);
         Assert.Equal(skill.Id, Assert.Single(composer.Skills));
         Assert.Equal("review", composer.SkillLabel(skill.Id));
+    }
+
+    [Fact]
+    public void Tool_and_skill_choices_are_local_to_the_tab_and_reset_when_switching_agents()
+    {
+        var composer = new AwComposerState { AgentId = "aiagent" };
+        composer.SetAgentSkill("office-pptx", true);
+        composer.SetAgentSkill(AwComposerState.SystemSkills, true);
+        composer.SetBuiltInTool("office", true);
+        composer.AgentId = "AIAgent";
+        Assert.True(composer.SystemSkillsEnabled);
+        Assert.Contains("office", composer.SelectedBuiltInTools);
+        var other = new AwComposerState { AgentId = "aiagent" };
+        Assert.Empty(other.SelectedAgentSkills);
+        Assert.Equal("bash", Assert.Single(other.SelectedBuiltInTools));
+
+        composer.AgentId = "freehand";
+        composer.SetAgentSkill("office-docx", true);
+        composer.SetAgentSkill(AwComposerState.SystemSkills, true);
+        composer.SetBuiltInTool("office", true);
+        Assert.False(composer.CanUseSkills);
+        Assert.Empty(composer.SelectedAgentSkills);
+        Assert.Equal("bash", Assert.Single(composer.SelectedBuiltInTools));
+        composer.MentionPicker.OpenSlashCommands();
+        Assert.DoesNotContain(composer.MentionPicker.DisplayRows, row => row.Source?.SkillName is not null);
+        composer.AgentId = "aiagent";
+        Assert.Empty(composer.SelectedAgentSkills);
+        composer.AgentId = "claude";
+        Assert.True(composer.CanUseSkills);
+    }
+
+    [Fact]
+    public void Disabling_system_skills_clears_draft_and_picker_even_if_an_older_discovery_finishes_later()
+    {
+        var resources = AwAppHost.Get<AiAgentResources>();
+        AwAppHost.Get<ISkillLibraryService>().SaveSkill(
+            new SkillSaveRequest("review", "Shared", "1.0", "library body", SkillInstallScope.UserGlobal));
+        File.WriteAllText(Path.Combine(_project, "AGENTS.md"), "Worktree rules");
+        var memoryOnly = resources.Discover(_project, includeSkills: false);
+        Assert.Empty(memoryOnly.Skills);
+        Assert.Empty(memoryOnly.SkillDirectory);
+        Assert.Equal("Worktree rules", Assert.Single(memoryOnly.Memory).Text);
+        var snapshot = resources.Discover(_project);
+        var skill = Assert.Single(snapshot.Skills, s => s.Name == "review");
+        var composer = new AwComposerState { AgentId = "aiagent" };
+        var picker = composer.MentionPicker;
+        picker.RefreshAiAgentResources = () => composer.ApplyAiAgentResources(snapshot);
+        composer.ApplyAiAgentResources(memoryOnly);
+        Assert.False(composer.CanUseSkills);
+        Assert.Contains(memoryOnly.Memory[0].Source, composer.ContextSources, StringComparison.Ordinal);
+
+        composer.SetAgentSkill("office-xlsx", true);
+        Assert.False(composer.CanUseSkills);
+        composer.SetAgentSkill(AwComposerState.SystemSkills, true);
+        picker.OpenSlashCommands("review");
+        Assert.Contains(picker.DisplayRows, row => row.Source?.SkillName == skill.Id);
+        composer.AddSkill(skill.Id);
+        Assert.Equal(skill.Id, Assert.Single(composer.Skills));
+
+        composer.SetAgentSkill(AwComposerState.SystemSkills, false);
+        Assert.Empty(composer.Skills);
+        Assert.Equal("office-xlsx", Assert.Single(composer.SelectedAgentSkills));
+        composer.ApplyAiAgentResources(snapshot);
+        composer.AddSkill(skill.Id);
+        Assert.False(composer.CanUseSkills);
+        Assert.Empty(composer.Skills);
+        Assert.NotNull(picker.AiAgentSkills);
+        Assert.Empty(picker.AiAgentSkills);
+        Assert.DoesNotContain(picker.DisplayRows, row => row.Source?.SkillName is not null);
+        picker.OpenMention("review");
+        Assert.DoesNotContain(picker.DisplayRows, row => row.Source?.SkillName is not null);
+
+        composer.SetAgentSkill(AwComposerState.SystemSkills, true);
+        Assert.Contains(picker.DisplayRows, row => row.Source?.SkillName == skill.Id);
+        Assert.Empty(composer.Skills);
     }
 
     [Fact]

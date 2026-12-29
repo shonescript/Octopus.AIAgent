@@ -147,7 +147,8 @@
 
 ### 文件、代码编辑器、查看器与 Git 集成
 - 在 FreeHand 和 AIAgent 的发送面板点击 **工具**，可多选或清空当前标签页的内置工具。新标签页默认只选 `bash`。每条消息使用发送或入队时的选择，审批方式仍由权限设置决定。可选的进程内文件工具包括 `read_file`、`write_file`、`edit_file`、`list_directory`、`glob` 和 `grep`，仅访问当前工作区。AIAgent 的技能和 MCP 服务单独配置。
-- 勾选 `office` 后，FreeHand 和 AIAgent 可通过内置 **Office 工具**在当前工作区创建、读取和编辑 Word、Excel、PowerPoint 文档。工具在进程内调用 [OfficeCLI](https://github.com/shonescript/officecli) 的 `officecore`，沿用会话审批设置，无需安装 OfficeCLI 或 Bash。可用 `office help` 查看支持的命令，或用 `office view report.docx text` 读取正文。
+- 在 AIAgent 的发送面板点击 **技能**，可多选 11 项内置 Office 技能，涵盖 Word 表单、学术论文、Excel 仪表板、财务建模、融资路演、平滑切换演示等。勾选 **系统技能** 后，模型可按需读取 Octopus 全局技能库，也可通过 `/` 或 `@` 为单条消息指定技能。每个新标签页默认不选任何技能，每条消息保留发送或入队时的选择。
+- 仅 AIAgent 提供内置 **Office 工具**。使用技能时，仍需在 **工具** 中单独勾选 `office`，才能在当前工作区创建、读取和编辑 Word、Excel、PowerPoint 文档。工具在进程内调用 [OfficeCLI](https://github.com/shonescript/officecli) 的 `officecore`，沿用会话审批设置，无需安装 OfficeCLI 或 Bash。可用 `office help` 查看支持的命令，或用 `office view report.docx text` 读取正文。
 - **按需加载的右侧工作区**：面板关闭时零开销；展开后提供彩色 VS Code 风格文件图标、完整文件树增删改（支持回收站）、拖拽文件/文件夹直接加入对话上下文，以及全工作区文件名快速搜索。
 - **代码编辑器与内置查看器**：支持语法高亮与 **LSP** 代码导航（`AwAUI.Arc.Editor.Controls.Lsp`）、内联 AI 编辑与 Diff 审阅、内置 **`octopus.git-gutter`** 实时变更槽列、左右分栏 **Markdown 编辑器与实时预览（原生支持 Mermaid 图表与 RaTeX 数学公式）**、原生 **Web / HTML 预览**（`AwAUI.WebView`）、图片（含 SVG 与动图）及 Diff 查看器。
 - **多仓库 Git 与分支图**：自动发现并同屏展示工作区内的多个 Git 仓库；支持改动列表、文件/单 Hunk 暂存、提交与 Amend 预填、真实泳道 **Git 分支图（Branch Graph）**与 Worktree 管理。

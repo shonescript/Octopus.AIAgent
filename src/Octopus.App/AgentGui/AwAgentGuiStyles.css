@@ -4932,6 +4932,11 @@ div[data-slot="arc-popover-content"].aw-composer-popover-content,
     padding: 6px;
 }
 
+.aw-composer-skill-picker {
+    width: 340px;
+    max-height: 456px;
+}
+
 .aw-composer-tools .aw-composer-settings-header {
     padding: 5px 8px 8px;
 }

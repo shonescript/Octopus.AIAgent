@@ -22,6 +22,7 @@ namespace Octopus.App.AgentGui.InProcess;
 internal sealed record InProcessSubmission(Guid TurnId, string VisibleText, string WirePrompt, IReadOnlyList<string> SelectedPaths)
 {
     internal ImmutableHashSet<string> BuiltInSelection { get; init; } = BuiltInTools.DefaultSelection;
+    internal ImmutableHashSet<string> SkillSelection { get; init; } = [];
     internal IReadOnlyList<string> Skills { get; init; } = [];
     internal string? CustomAgentId { get; init; }
     internal string? RoleInstructions { get; init; }
@@ -29,7 +30,7 @@ internal sealed record InProcessSubmission(Guid TurnId, string VisibleText, stri
     internal IReadOnlyList<AwWorkflowTaskItem> Tasks { get; init; } = [];
 
     internal static InProcessSubmission Create(string visibleText, string wirePrompt, IReadOnlyList<AcpPromptAttachment>? attachments,
-        ImmutableHashSet<string>? builtInSelection = null)
+        ImmutableHashSet<string>? builtInSelection = null, ImmutableHashSet<string>? skillSelection = null)
     {
         if (attachments?.Any(static item => item.Kind != "file" || !Path.IsPathFullyQualified(item.Path)
             || item.Path.StartsWith(@"\\", StringComparison.Ordinal) || item.Path.StartsWith("//", StringComparison.Ordinal)
@@ -41,6 +42,7 @@ internal sealed record InProcessSubmission(Guid TurnId, string VisibleText, stri
         return new(Guid.NewGuid(), visibleText, wirePrompt, attachments?.Select(static item => item.Path).ToArray() ?? [])
         {
             BuiltInSelection = builtInSelection ?? BuiltInTools.DefaultSelection,
+            SkillSelection = skillSelection ?? [],
         };
     }
 }
@@ -165,7 +167,7 @@ internal sealed class InProcessSession(
             var lease = await _store.OpenAsync(resumeSessionId, _backend.ModelId, _backend.EndpointId, false, cancellationToken)
                 .ConfigureAwait(false);
             _lease = lease;
-            if (binding?.CreateServices is { } create)
+            if (binding?.CreateServices is { } create && InProcessAgent.IsAiAgent(binding.AgentId))
             {
                 bool restoreRole;
                 lock (binding.SelectionGate)
@@ -329,6 +331,7 @@ internal sealed class InProcessSession(
             token.ThrowIfCancellationRequested();
             var definition = loop is AiAgentLoop ai ? ai.Definition : AiAgentDefinition.Default;
             var selected = submission.BuiltInSelection;
+            var availableTools = BuiltInTools.ForAgent(InProcessAgent.IsAiAgent(binding?.AgentId));
             var executable = selected.Contains(BuiltInTools.Bash) && definition.AllowsTool(BuiltInTools.Bash) ? DetectBash() : null;
             var context = _services is null ? null : await _services.PrepareAsync(submission, definition,
                 () => Notice(AppLangResourceKind.AiAgentContextOmitted), token).ConfigureAwait(false);
@@ -347,7 +350,7 @@ internal sealed class InProcessSession(
                 RequireExistingContext = true,
                 BashAvailable = executable is not null,
                 LocalTools = binding?.Approval.DecideAsync is null ? []
-                    : selected.Where(name => name != BuiltInTools.Bash && BuiltInTools.IsReserved(name) && definition.AllowsTool(name))
+                    : selected.Where(name => name != BuiltInTools.Bash && availableTools.Contains(name) && definition.AllowsTool(name))
                         .ToImmutableHashSet(StringComparer.Ordinal),
                 OnContextOmitted = _ => Notice(AppLangResourceKind.AiAgentContextOmitted),
                 OnInvalidContextEdit = () => Notice(AppLangResourceKind.FreeHandInvalidEdit),

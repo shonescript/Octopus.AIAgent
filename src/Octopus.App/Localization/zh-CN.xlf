@@ -3969,6 +3969,21 @@
     <unit id="AiAgentSkillPlugin"><segment><source>Plugin</source><target state="translated">插件</target></segment></unit>
     <unit id="AiAgentRisk"><segment><source>AIAgent shares context, skills and memory with the selected provider. Bash can modify files. Discovering MCP tools can start processes or connect to services.</source><target state="translated">AIAgent 会将上下文、技能和记忆发送给所选供应商。Bash 可修改文件，发现 MCP 工具可能启动进程或连接外部服务。</target></segment></unit>
     <unit id="AiAgentFullRisk"><segment><source>Full Access · Tools may modify files or send data to services without asking.</source><target state="translated">完全访问 · 工具可自动改动文件或向外部服务发送数据。</target></segment></unit>
+    <unit id="AgentSkillsButton"><segment><source>Skills {0}</source><target state="translated">技能 {0}</target></segment></unit>
+    <unit id="AgentSystemSkills"><segment><source>System skills</source><target state="translated">系统技能</target></segment></unit>
+    <unit id="AgentSystemSkillsHint"><segment><source>Octopus skill catalog</source><target state="translated">Octopus 全局技能库</target></segment></unit>
+    <unit id="AgentOfficeSkillsHint"><segment><source>To run Office commands, select office in Tools.</source><target state="translated">执行 Office 操作需在「工具」中勾选 office。</target></segment></unit>
+    <unit id="OfficeSkillGeneral"><segment><source>Office essentials</source><target state="translated">Office 基础</target></segment></unit>
+    <unit id="OfficeSkillDocx"><segment><source>Word documents</source><target state="translated">Word 文档</target></segment></unit>
+    <unit id="OfficeSkillForm"><segment><source>Word forms</source><target state="translated">Word 表单</target></segment></unit>
+    <unit id="OfficeSkillPaper"><segment><source>Academic papers</source><target state="translated">学术论文</target></segment></unit>
+    <unit id="OfficeSkillXlsx"><segment><source>Excel workbooks</source><target state="translated">Excel 工作簿</target></segment></unit>
+    <unit id="OfficeSkillDashboard"><segment><source>Data dashboards</source><target state="translated">数据仪表板</target></segment></unit>
+    <unit id="OfficeSkillFinance"><segment><source>Financial models</source><target state="translated">财务建模</target></segment></unit>
+    <unit id="OfficeSkillPptx"><segment><source>PowerPoint slides</source><target state="translated">PowerPoint 演示</target></segment></unit>
+    <unit id="OfficeSkillPitch"><segment><source>Investor pitch</source><target state="translated">融资路演</target></segment></unit>
+    <unit id="OfficeSkillMorph"><segment><source>Morph transitions</source><target state="translated">平滑切换</target></segment></unit>
+    <unit id="OfficeSkillMorph3D"><segment><source>3D Morph</source><target state="translated">三维平滑切换</target></segment></unit>
     <unit id="BuiltInToolsButton"><segment><source>Tools {0}</source><target state="translated">工具 {0}</target></segment></unit>
     <unit id="BuiltInToolsTitle"><segment><source>Built-in tools</source><target state="translated">内置工具</target></segment></unit>
     <unit id="BuiltInToolsHint"><segment><source>Changes apply to messages you send next.</source><target state="translated">选择仅对之后发送的消息生效。</target></segment></unit>

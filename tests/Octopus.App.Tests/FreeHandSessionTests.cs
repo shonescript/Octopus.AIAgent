@@ -98,13 +98,10 @@ public sealed class FreeHandSessionTests
         {
             InvokeToolsAsync = async (turn, host, token) =>
             {
-                Assert.Equal(selectOffice, turn.OfficeAvailable);
+                Assert.False(turn.OfficeAvailable);
                 var arguments = JsonElement.Parse("""{"command":"office create unexpected.docx"}""");
-                if (!selectOffice)
-                {
-                    await Assert.ThrowsAsync<NotSupportedException>(() =>
-                        host.InvokeToolAsync(new(turn.TurnId, "disabled", OfficeTool.Declaration, arguments), token));
-                }
+                await Assert.ThrowsAsync<NotSupportedException>(() =>
+                    host.InvokeToolAsync(new(turn.TurnId, "disabled", OfficeTool.Declaration, arguments), token));
                 var copy = OfficeTool.Declaration with { };
                 await Assert.ThrowsAsync<NotSupportedException>(() =>
                     host.InvokeToolAsync(new(turn.TurnId, "copy", copy, arguments), token));
