@@ -79,9 +79,9 @@ internal sealed class InProcessBackendResolver(
     IModelProviderService providers,
     ITeamConfigService? teamConfig = null)
 {
-    // Team and CoWork records require an ephemeral proxy. In-process agents only connect to direct API endpoints.
+    // OAuth subscriptions, Team and CoWork records need the gateway. In-process agents connect directly.
     internal static ProviderProtocol? ResolveProtocol(ModelProviderRecord provider) =>
-        provider.Enabled && !string.IsNullOrWhiteSpace(provider.Id)
+        provider.Enabled && provider.AuthKind == ProviderAuthKind.ApiKey && !string.IsNullOrWhiteSpace(provider.Id)
         && !CoWorkProviderIds.IsCoWorkProvider(provider.Id) && !TeamProviderIds.IsTeamProvider(provider.Id)
         && provider.TryResolveEndpointFor(InProcessAgent.PreferredProtocols, out var endpoint)
             ? endpoint?.Protocol : null;

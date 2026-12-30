@@ -1,6 +1,7 @@
 using System.Collections.Concurrent;
 using System.ComponentModel;
 using System.Globalization;
+using System.Net.Sockets;
 using System.Runtime.CompilerServices;
 using System.Text;
 using System.Text.RegularExpressions;
@@ -944,6 +945,7 @@ public sealed partial class AwWorkbenchRuntime : IDisposable
             return;
         }
 
+        CloseNavigationPage();
         var switchCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         var previousSwitchCts = Interlocked.Exchange(ref _projectSwitchCts, switchCts);
         if (previousSwitchCts is not null)
@@ -7473,6 +7475,7 @@ public sealed partial class AwWorkbenchRuntime : IDisposable
 
         _disposed = true;
         LiveRuntimes.TryRemove(this, out _);
+        NavigationPage = null;
         ExplorerState.PropertyChanged -= OnSearchWorkspaceChanged;
         ReplaceNameSearch(null);
         _acpIdleReaper?.Dispose();
@@ -7568,6 +7571,7 @@ public sealed partial class AwWorkbenchRuntime : IDisposable
 
     private DockPane OpenProjectItem(Project project, ProjectItem item, DockGroup? targetGroup = null)
     {
+        CloseNavigationPage();
         var dock = GetOrCreateProjectDock(project);
         var wasExisting = _projects.FindItem(item.Id) is not null;
         var isCurrentProject = ReferenceEquals(_projects.Current, project);
@@ -7685,10 +7689,15 @@ public sealed partial class AwWorkbenchRuntime : IDisposable
     }
 
     /// <summary>Activates the previously visited open tab in the workbench navigation history (#524).</summary>
-    public bool NavigateBackTab() => _tabNavigationHistory.TryNavigateBack(TryActivateHistoryEntry);
+    public bool NavigateBackTab()
+    {
+        if (NavigationPage is null) return _tabNavigationHistory.TryNavigateBack(TryActivateHistoryEntry);
+        CloseNavigationPage();
+        return true;
+    }
 
     /// <summary>Activates the next open tab in the workbench navigation history (#524).</summary>
-    public bool NavigateForwardTab() => _tabNavigationHistory.TryNavigateForward(TryActivateHistoryEntry);
+    public bool NavigateForwardTab() => NavigationPage is null && _tabNavigationHistory.TryNavigateForward(TryActivateHistoryEntry);
 
     private bool TryActivateHistoryEntry(AwTabHistoryEntry entry)
     {
@@ -8342,6 +8351,9 @@ public sealed partial class AwWorkbenchRuntime : IDisposable
             CandidateMcpServersProvider = inProcess ? null : () => ResolveCandidateSessionMcpServers(state.AgentId, workingDir, project),
             CollabMcpProvider = inProcess ? null : EnsureCollabMcpServerStarted,
             BotScheduleMcp = isBotProject ? _botBridge?.BotScheduleMcp : null,
+            BotConnectorsProvider = isBotProject && _botBridge is { } botBridge
+                ? ct => botBridge.BotService.BuildAcpMcpServersAsync(botId, ct)
+                : null,
             ExtraMcpServersProvider = isBotProject
                 ? () => _botBridge?.BuildBotExtraMcpServers(botId, item.Id) ?? []
                 : null,
@@ -8594,7 +8606,7 @@ public sealed partial class AwWorkbenchRuntime : IDisposable
                     NotifyStateChanged();
                 },
                 OnDetachSession = () => SessionDetachRequested?.Invoke(this, item.Id),
-                OnOpenImpactedFileDiff = impacted => OpenImpactedFileDiff(impacted, workingDir, item.Id),
+                OnOpenWorkingChanges = path => _ = OpenWorkingChangesAsync(ResolveAgentFilePath(path, workingDir), workingDir),
                 OnOpenImpactedFilePath = rawPath => OpenFileTab(ResolveAgentFilePath(rawPath, workingDir)),
                 OnRetryTurn = msg => RetryAgentTurn(controller, msg),
                 OnForkTurn = msg => ForkAgentSession(project, item, state, upToMessage: msg),
@@ -8871,7 +8883,7 @@ public sealed partial class AwWorkbenchRuntime : IDisposable
                     NotifyStateChanged();
                 },
                 OnDetachSession = () => SessionDetachRequested?.Invoke(this, item.Id),
-                OnOpenImpactedFileDiff = impacted => OpenImpactedFileDiff(impacted, workingDir, item.Id),
+                OnOpenWorkingChanges = path => _ = OpenWorkingChangesAsync(ResolveAgentFilePath(path, workingDir), workingDir),
                 OnOpenImpactedFilePath = rawPath => OpenFileTab(ResolveAgentFilePath(rawPath, workingDir)),
                 OnOpenSettings = () => OpenSettings("agents"),
                 OnAddProviderRequested = () => OpenSettings("providers"),
@@ -8953,7 +8965,11 @@ public sealed partial class AwWorkbenchRuntime : IDisposable
             }
         }
 
-        foreach (var cfg in McpConfigInjector.FilterLegacyAcpServers(agentSettings.AcpMcpServers, sessionMcpNames: null))
+        foreach (var cfg in McpConfigInjector.FilterLegacyAcpServers(
+            agentSettings.AcpMcpServers,
+            sessionMcpNames: null,
+            injector.NativeCodexConfigPath,
+            codexBrowserAccessHost: injector.CodexBrowserAccessHost))
         {
             if (cfg.Enabled && !string.IsNullOrWhiteSpace(cfg.Name) && seen.Add(cfg.Name))
             {
@@ -9071,7 +9087,8 @@ public sealed partial class AwWorkbenchRuntime : IDisposable
         foreach (var cfg in McpConfigInjector.FilterLegacyAcpServers(
             agentSettings.AcpMcpServers,
             sessionMcpNames,
-            injector.NativeCodexConfigPath))
+            injector.NativeCodexConfigPath,
+            codexBrowserAccessHost: injector.CodexBrowserAccessHost))
         {
             if (cfg.Enabled && !string.IsNullOrWhiteSpace(cfg.Name) && seen.Add(cfg.Name))
             {
@@ -11137,7 +11154,7 @@ public sealed partial class AwWorkbenchRuntime : IDisposable
         var resolvedId = targetDef?.Id ?? requestedId;
         var resolvedName = targetDef?.Name ?? resolvedId;
         var projectItem = _projects.FindItem(itemId);
-        var project = _projects.Current;
+        var project = _projects.FindProjectOf(itemId) ?? _projects.Current;
 
         string? chosenBackendRef = null;
         if (_previewedBackendsByTab.TryGetValue(itemId, out var perEngine)
@@ -13238,6 +13255,7 @@ public sealed partial class AwWorkbenchRuntime : IDisposable
 
     private bool IsProjectWorkspaceEffectivelyVisible() =>
         _windowHostVisible
+        && NavigationPage is null
         && !SidebarState.IsBotMode
         && !IsPluginMarketplaceMode
         && !SidebarState.IsPluginMarketplaceActive
@@ -13266,6 +13284,11 @@ public sealed partial class AwWorkbenchRuntime : IDisposable
         if (_disposed)
         {
             return;
+        }
+
+        if (IsFleetMode || IsPluginMarketplaceMode || SidebarState.IsBotMode)
+        {
+            NavigationPage = null;
         }
 
         var projectVisible = IsProjectWorkspaceEffectivelyVisible();
@@ -17120,29 +17143,7 @@ public sealed partial class AwWorkbenchRuntime : IDisposable
         }
     }
 
-    private void OpenImpactedFileDiff(AwImpactedFileItem impacted, string workingDir, string? sourceItemId = null)
-    {
-        if (_disposed || string.IsNullOrWhiteSpace(impacted.Path))
-        {
-            return;
-        }
-
-        var fullPath = ResolveAgentFilePath(impacted.Path, workingDir);
-        if (impacted.HasDiffContent)
-        {
-            OpenDiffTab(
-                fullPath,
-                impacted.DiffOriginal ?? string.Empty,
-                impacted.DiffModified ?? string.Empty,
-                openOnRight: true,
-                sourceItemId: sourceItemId);
-            return;
-        }
-
-        _ = OpenImpactedFileDiffFromGitOrFallbackAsync(fullPath, workingDir, sourceItemId);
-    }
-
-    private async Task OpenImpactedFileDiffFromGitOrFallbackAsync(string fullPath, string workingDir, string? sourceItemId)
+    private async Task OpenWorkingChangesAsync(string fullPath, string workingDir)
     {
         if (_disposed)
         {
@@ -17175,9 +17176,7 @@ public sealed partial class AwWorkbenchRuntime : IDisposable
                                     fullPath,
                                     originalText,
                                     currentText,
-                                    canEditModified: currentExists,
-                                    openOnRight: true,
-                                    sourceItemId: sourceItemId);
+                                    canEditModified: currentExists);
                             }
                         });
                         return;
@@ -17710,15 +17709,21 @@ public sealed partial class AwWorkbenchRuntime : IDisposable
                 return;
             }
 
+            if (NavigationPage is { View: not null } page && FindNavigationView(page.Id) is null)
+            {
+                CloseNavigationPage();
+            }
+
             SyncExplorerPluginPanels();
             RefreshQuickJumpSources();
             NotifyStateChanged();
         });
     }
 
-    private void ExitCoveringWorkspacePages()
+    private void ExitCoveringWorkspacePages(AwNavigationPage? nextPage = null)
     {
-        var changed = false;
+        var changed = NavigationPage != nextPage;
+        NavigationPage = nextPage;
         if (IsSettingsOpen)
         {
             IsSettingsOpen = false;
@@ -17740,7 +17745,7 @@ public sealed partial class AwWorkbenchRuntime : IDisposable
 
         if (SidebarState.IsBotMode)
         {
-            SidebarState.IsBotMode = false;
+            SidebarState.ExitBotMode();
             changed = true;
         }
 
@@ -18496,6 +18501,17 @@ public sealed partial class AwWorkbenchRuntime : IDisposable
                 }
             }
 
+            if (AwAppHost.TryGetExisting<CodexBrowserAccessHost>() is { } codexBrowserAccessHost)
+            {
+                try
+                {
+                    codexBrowserAccessHost.Start();
+                }
+                catch (Exception e) when (e is IOException or UnauthorizedAccessException or SocketException or InvalidOperationException or ObjectDisposedException)
+                {
+                }
+            }
+
             EnsureCollabMcpServerStarted();
 
             if (AwAppHost.TryGetExisting<IProjectScheduleStore>() is { } scheduleStore)
@@ -18980,7 +18996,7 @@ public sealed partial class AwWorkbenchRuntime : IDisposable
 
         RunOnUi(() =>
         {
-            if (_disposed || surface.IsDisposed)
+            if (_disposed || surface.IsDisposed || ReferenceEquals(NavigationPage?.Surface, surface))
             {
                 return;
             }

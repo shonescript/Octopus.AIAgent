@@ -16,6 +16,7 @@ using Octopus.App.Bots;
 using Octopus.App.Collab;
 using Octopus.App.Common;
 using Octopus.App.Common.Icons;
+using Octopus.App.Composition;
 using Octopus.App.Localization;
 using Octopus.App.Platform;
 using Octopus.App.Plugins.Live;
@@ -1090,6 +1091,8 @@ public sealed partial class AwAcpSessionController : ICollabSessionBridge, IAsyn
     /// <summary>Optional provider of extra session-scoped MCP servers (e.g. bot schedule/team/collab servers).</summary>
     public Func<IReadOnlyList<AcpMcpServerConfig>>? ExtraMcpServersProvider { get; set; }
 
+    internal Func<CancellationToken, Task<IReadOnlyList<AcpMcpServerConfig>>>? BotConnectorsProvider { get; set; }
+
     /// <summary>Optional <see cref="BotScheduleMcpServer"/> injected automatically for open Bot chats.</summary>
     public BotScheduleMcpServer? BotScheduleMcp { get; set; }
 
@@ -1790,11 +1793,22 @@ public sealed partial class AwAcpSessionController : ICollabSessionBridge, IAsyn
             State.StatusText = AppLangResources.Get(AppLangResourceKind.AgentGuiStatusConnecting);
         });
 
-        if (PrepareBackendBeforeConnectAsync is { } prepareBackend)
+        IReadOnlyList<AcpMcpServerConfig>? connectors = null;
+        var resolveConnectors = IsInProcess ? null : BotConnectorsProvider;
+        if (PrepareBackendBeforeConnectAsync is not null || resolveConnectors is not null)
         {
             try
             {
-                await prepareBackend(cancellationToken).ConfigureAwait(false);
+                if (PrepareBackendBeforeConnectAsync is { } prepareBackend)
+                {
+                    await prepareBackend(cancellationToken).ConfigureAwait(false);
+                }
+
+                // Resolve credentials only for the live session, never in the UI's candidate list.
+                if (resolveConnectors is not null)
+                {
+                    connectors = await resolveConnectors(cancellationToken).ConfigureAwait(false);
+                }
             }
             catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
             {
@@ -1864,7 +1878,7 @@ public sealed partial class AwAcpSessionController : ICollabSessionBridge, IAsyn
 
         AcpSessionCallbacks CreateAcpCallbacks()
         {
-            var (resolvedMcpServers, hasActiveBuiltInCollab, hasActiveBuiltInBot) = ResolveSessionMcpServersWithProvenance();
+            var (resolvedMcpServers, hasActiveBuiltInCollab, hasActiveBuiltInBot) = ResolveSessionMcpServersWithProvenance(connectors);
             SyncBuiltInAutoApprovePredicate(hasActiveBuiltInCollab, hasActiveBuiltInBot);
             return new AcpSessionCallbacks
             {
@@ -5447,7 +5461,7 @@ public sealed partial class AwAcpSessionController : ICollabSessionBridge, IAsyn
     }
 
     private (IReadOnlyList<AcpMcpServerConfig> Servers, bool HasActiveBuiltInCollab, bool HasActiveBuiltInBot)
-        ResolveSessionMcpServersWithProvenance()
+        ResolveSessionMcpServersWithProvenance(IReadOnlyList<AcpMcpServerConfig>? connectors)
     {
         var merged = new List<AcpMcpServerConfig>();
         var indexByName = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
@@ -5488,8 +5502,14 @@ public sealed partial class AwAcpSessionController : ICollabSessionBridge, IAsyn
 
         if (_settings is { Current.Agents: { } agentSettings })
         {
-            var legacy = McpConfigInjector.FilterLegacyAcpServers(agentSettings.AcpMcpServers, SessionMcpServerNames);
-            var user = new McpConfigInjector().ResolveForAgent(
+            var browserAccessHost = AwAppHost.TryGetExisting<CodexBrowserAccessHost>();
+            var injector = AwAppHost.TryGetExisting<McpConfigInjector>()
+                ?? new McpConfigInjector(codexBrowserAccessHost: browserAccessHost);
+            var legacy = McpConfigInjector.FilterLegacyAcpServers(
+                agentSettings.AcpMcpServers,
+                SessionMcpServerNames,
+                codexBrowserAccessHost: browserAccessHost);
+            var user = injector.ResolveForAgent(
                 agentSettings.McpServers,
                 State.AgentId,
                 State.WorkingDirectory,
@@ -5503,6 +5523,7 @@ public sealed partial class AwAcpSessionController : ICollabSessionBridge, IAsyn
             AddRange(McpServerResolver(State.AgentId, State.WorkingDirectory));
         }
 
+        AddRange(connectors);
         if (ExtraMcpServersProvider is { } extraProvider)
         {
             try

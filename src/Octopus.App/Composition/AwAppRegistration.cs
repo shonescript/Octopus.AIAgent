@@ -257,7 +257,8 @@ internal static class AwAppRegistration
             sp.GetRequiredService<AwPlatformServices>().Dispatcher,
             sp.GetService<TimeProvider>(),
             channelRuntime: sp.GetService<BotChannelRuntime>(),
-            secretStore: sp.GetService<ISecretStore>()));
+            secretStore: sp.GetService<ISecretStore>(),
+            remoteGroups: sp.GetService<IBotGroupRemoteRuntime>()));
 
         services.TryAddSingleton<SystemConnectivityMonitor>();
 

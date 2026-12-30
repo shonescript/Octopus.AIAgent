@@ -233,6 +233,7 @@ public sealed class FreeHandSessionTests
             AccountEnvironment = new Dictionary<string, string> { ["EXTERNAL"] = "value" },
             ExtraMcpServersProvider = static () => throw new InvalidOperationException(),
             CandidateMcpServersProvider = static () => throw new InvalidOperationException(),
+            BotConnectorsProvider = static _ => throw new InvalidOperationException(),
             McpServerResolver = static (_, _) => throw new InvalidOperationException(),
         };
         await controller.StartAsync(cancellationToken: ct);

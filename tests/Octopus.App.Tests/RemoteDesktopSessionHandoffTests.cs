@@ -8,6 +8,7 @@ using Octopus.Acp.Protocol;
 using Octopus.Agents;
 using Octopus.Agents.Providers;
 using Octopus.App.AgentGui;
+using Octopus.App.AgentGui.InProcess;
 using Octopus.App.AgentGui.Live;
 using Octopus.App.Bots;
 using Octopus.App.Bots.Live;
@@ -24,6 +25,7 @@ using Octopus.Plugins.Security;
 using Octopus.Remote.Protocol;
 using Octopus.Runtime;
 using Octopus.Runtime.Headless;
+using Octopus.Runtime.Remote;
 using Xunit;
 
 namespace Octopus.App.Tests;
@@ -77,10 +79,16 @@ public sealed class RemoteDesktopSessionHandoffTests
             // shutting down desktop or launching a duplicate headless ACP process.
             var workspace = AwAppHost.Get<IHostWorkspaceRuntime>();
             await workspace.OpenBotChatAsync(bot.Id, homeChat.Id);
+            controller.State.Composer.EnginePicker.Engines.Add(new("freehand", "FreeHand", "freehand"));
+            controller.State.Composer.EnginePicker.Engines.Add(new("aiagent", "AIAgent", "aiagent"));
             var updates = new ConcurrentQueue<AcpUpdateMessage>();
             using var attachment = await workspace.AttachConversationAsync(homeChat.Id, updates.Enqueue);
 
             Assert.Equal(AcpStates.Ready, attachment.Snapshot.State);
+            Assert.Contains(attachment.Snapshot.SwitchableAgents ?? [], static a => a.Id == "codex");
+            Assert.DoesNotContain(attachment.Snapshot.SwitchableAgents ?? [], static a => InProcessAgent.IsBuiltIn(a.Id));
+            var desktopHost = AwAppHost.Get<IDesktopConversationHost>();
+            Assert.False(await desktopHost.TrySwitchAgentAsync(new() { ItemId = homeChat.Id, TargetAgentId = "freehand" }, ct));
             Assert.Contains(attachment.Snapshot.Entries, static e => e.Kind == AcpEntryKinds.User && e.Text == "Hello from B");
             Assert.Contains(attachment.Snapshot.Entries, static e => e.Kind == AcpEntryKinds.Assistant && e.Text == "Desktop reply: Hello from B");
             Assert.True(controller.IsConnected);

@@ -368,6 +368,11 @@ public sealed class FreeHandCatalogTests
         Assert.Equal("https://responses.invalid/v1", responses.Endpoint);
         Assert.Equal("default", responses.Headers["route"]);
 
+        store.Update(doc => doc.Providers.Single().AuthKind = ProviderAuthKind.OAuthSubscription);
+        Assert.Empty(resolver.ListProviders());
+        Assert.Throws<InvalidOperationException>(() => resolver.Resolve("provider:direct", "responses-only", agentId, policy));
+
+        store.Update(doc => doc.Providers.Single().AuthKind = ProviderAuthKind.ApiKey);
         store.Update(doc => doc.Providers.Single().Endpoints.ForEach(ep => ep.Enabled = ep.Protocol == ProviderProtocol.Anthropic));
         var claude = resolver.Resolve("provider:direct", "claude-only", agentId, policy);
         Assert.Equal(FreeHandProtocol.AnthropicMessages, claude.RequestProtocol);
