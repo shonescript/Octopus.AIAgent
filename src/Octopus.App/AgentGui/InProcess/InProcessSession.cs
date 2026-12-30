@@ -342,6 +342,7 @@ internal sealed class InProcessSession(
             var turn = new FreeHandTurn(sessionId, submission.TurnId, current.ModelId, submission.WirePrompt, submission.SelectedPaths)
             {
                 Protocol = current.RequestProtocol,
+                UseBearerToken = current.UseBearerToken,
                 AdditionalInstructions = context?.Instructions,
                 Tools = context?.Tools ?? [],
                 TaskMemory = context is null ? null : messages => AiAgentSessionServices.TaskMemory(messages, submission.Tasks),
@@ -473,7 +474,21 @@ internal sealed class InProcessSession(
 
         public Task<string> InvokeRegisteredToolAsync(
             AgentToolRequest request, AiAgentToolRegistration registration, CancellationToken cancellationToken) =>
-            InvokeModelToolAsync(request, registration, cancellationToken);
+            BuiltInTools.IsReserved(request.Tool.Name) ? throw Unsupported() : InvokeModelToolAsync(request, registration, cancellationToken);
+
+        public Task<string> InvokeSubagentAsync(AgentToolRequest request,
+            Func<IAiAgentTurnHost, CancellationToken, Task<string>> runAsync, CancellationToken cancellationToken)
+        {
+            if (!ReferenceEquals(request.Tool, BuiltInTools.SubagentDeclaration)) throw Unsupported();
+
+            // Keep the parent's operation locked during delegation. The child has its own gate and the same approval policy.
+            var registration = new AiAgentToolRegistration(request.Tool, "v1", default, (_, ct) =>
+            {
+                var child = turn with { LocalTools = turn.LocalTools.Remove(BuiltInTools.Subagent) };
+                return runAsync(new TurnHost(owner, child, lease, approval, executor, executable, context, token), ct);
+            });
+            return InvokeModelToolAsync(request, registration, cancellationToken);
+        }
 
         private async Task<string> InvokeModelToolAsync(AgentToolRequest request, AiAgentToolRegistration? registration,
             CancellationToken cancellationToken)
@@ -486,7 +501,8 @@ internal sealed class InProcessSession(
         {
             if (BuiltInTools.IsReserved(request.Tool.Name))
             {
-                return registration is null && turn.LocalTools.Contains(request.Tool.Name) && BuiltInTools.Accepts(request);
+                var delegated = ReferenceEquals(request.Tool, BuiltInTools.SubagentDeclaration);
+                return delegated == (registration is not null) && turn.LocalTools.Contains(request.Tool.Name) && BuiltInTools.Accepts(request);
             }
             return context is not null && (registration is null
                 ? context.Tools.Contains(request.Tool)
@@ -548,8 +564,8 @@ internal sealed class InProcessSession(
                 if (!_calls.Add(request.CallId)) throw Unsupported();
                 Flush();
                 owner.ValidateExecution(turn, token);
-                var operation = BuiltInTools.IsReserved(request.Tool.Name) ? LocalOperation(request, fromScript)
-                    : registration is null ? context?.Resolve(request) : AiAgentSessionServices.ResolveExtension(request, registration);
+                var operation = registration is not null ? AiAgentSessionServices.ResolveExtension(request, registration)
+                    : BuiltInTools.IsReserved(request.Tool.Name) ? LocalOperation(request, fromScript) : context?.Resolve(request);
                 var stamp = $"{request.Tool.Name}\n{operation?.Version}\n{request.Arguments.GetRawText()}";
                 var pending = new FreeHandEvent(turn.TurnId, "tool")
                 {

@@ -11,6 +11,7 @@ using Octopus.App.Settings.Mcp;
 using Octopus.App.Shell;
 using Octopus.Core.Agents;
 using Octopus.Core.Projects;
+using Octopus.FreeHand;
 using Octopus.Platform;
 using Octopus.Storage;
 using Xunit;
@@ -89,7 +90,8 @@ public sealed class FreeHandCatalogTests
         Assert.False(agent.Capabilities.ExtraArgs);
         Assert.Null(agent.CliMcp);
         Assert.Null(agent.Accounts);
-        Assert.Equal([ProviderProtocolNames.OpenAIResponses, ProviderProtocolNames.OpenAIChat], agent.ProviderSupport?.Protocols);
+        Assert.Equal([ProviderProtocolNames.OpenAIResponses, ProviderProtocolNames.OpenAIChat, ProviderProtocolNames.Anthropic],
+            agent.ProviderSupport?.Protocols);
         Assert.NotNull(agent.Capabilities.Prompt);
         Assert.True(agent.Capabilities.Model?.AllowCustom);
         Assert.Null(agent.Capabilities.Model?.Discover);
@@ -196,7 +198,7 @@ public sealed class FreeHandCatalogTests
     }
 
     [Fact]
-    public void Launch_panel_lists_direct_OpenAI_providers_without_terminal_or_account_defaults()
+    public void Launch_panel_lists_direct_providers_without_terminal_or_account_defaults()
     {
         using var session = AwTestApp.Fresh();
         using var desktop = new DesktopAgentCatalog(new AgentCatalog(session.Paths), enabled: true);
@@ -234,15 +236,18 @@ public sealed class FreeHandCatalogTests
         store.Update(static doc => doc.Providers.AddRange([
             CreateProvider("chat", ProviderProtocol.OpenAIChat),
             CreateProvider("off", enabled: false),
-            CreateProvider("unsupported", ProviderProtocol.Anthropic),
+            CreateProvider("claude", ProviderProtocol.Anthropic),
+            CreateProvider("unsupported", ProviderProtocol.Gemini),
+            CreateProvider(CoWorkProviderIds.Anthropic, ProviderProtocol.Anthropic),
             CreateProvider(CoWorkProviderIds.OpenAIResponses),
             CreateProvider(CoWorkProviderIds.OpenAIChat, ProviderProtocol.OpenAIChat),
+            CreateProvider(TeamProviderIds.Anthropic("team"), ProviderProtocol.Anthropic),
             CreateProvider(TeamProviderIds.OpenAIResponses("team")),
             CreateProvider(TeamProviderIds.OpenAIChat("team"), ProviderProtocol.OpenAIChat),
             CreateProvider(),
         ]));
         session.PumpFrames(2);
-        Assert.Equal(["provider:chat", "provider:direct"],
+        Assert.Equal(["provider:chat", "provider:claude", "provider:direct"],
             panel.CurrentBackendOptions.Select(static item => item.Value).Order(StringComparer.Ordinal));
         panel.SelectBackend("tunnel:direct");
         panel.LaunchSurface(AgentSurface.Gui);
@@ -337,11 +342,12 @@ public sealed class FreeHandCatalogTests
         direct.Headers["route"] = "default";
         direct.Endpoints =
         [
-            new() { Protocol = ProviderProtocol.Anthropic, BaseUrl = "https://other.invalid" },
+            new() { Protocol = ProviderProtocol.Anthropic, BaseUrl = "https://other.invalid", AuthEnvPreference = "ANTHROPIC_AUTH_TOKEN" },
             new() { Protocol = ProviderProtocol.OpenAIChat, BaseUrl = "https://chat.invalid/v1/chat/completions", Headers = { ["route"] = "chat" } },
             new() { Protocol = ProviderProtocol.OpenAIResponses, BaseUrl = "https://responses.invalid/v1", Enabled = false },
         ];
         direct.Models.Add(new() { Id = "responses-only", Protocols = [ProviderProtocol.OpenAIResponses] });
+        direct.Models.Add(new() { Id = "claude-only", Protocols = [ProviderProtocol.Anthropic] });
         store.Update(doc => doc.Providers.Add(direct));
 
         var policy = resolver.PolicyFor(agentId, null);
@@ -354,6 +360,7 @@ public sealed class FreeHandCatalogTests
         Assert.Equal("https://chat.invalid/v1", chat.Endpoint);
         Assert.Equal("provider", chat.Headers["shared"]);
         Assert.Equal("chat", chat.Headers["route"]);
+        Assert.False(chat.UseBearerToken);
 
         store.Update(doc => doc.Providers.Single().Endpoints[2].Enabled = true);
         var responses = resolver.Resolve("provider:direct", "responses-only", agentId, policy);
@@ -361,14 +368,46 @@ public sealed class FreeHandCatalogTests
         Assert.Equal("https://responses.invalid/v1", responses.Endpoint);
         Assert.Equal("default", responses.Headers["route"]);
 
+        store.Update(doc => doc.Providers.Single().Endpoints.ForEach(ep => ep.Enabled = ep.Protocol == ProviderProtocol.Anthropic));
+        var claude = resolver.Resolve("provider:direct", "claude-only", agentId, policy);
+        Assert.Equal(FreeHandProtocol.AnthropicMessages, claude.RequestProtocol);
+        Assert.Equal("https://other.invalid/v1", claude.Endpoint);
+        Assert.True(claude.UseBearerToken);
+        Assert.Equal(["model", "claude-only"], claude.Models.Select(m => m.Id));
+        Assert.Throws<InvalidOperationException>(() => resolver.Resolve("provider:direct", "responses-only", agentId, policy));
+
         store.Update(doc => doc.Providers.Single().Endpoints.ForEach(ep => ep.Enabled = false));
         Assert.Empty(resolver.ListProviders());
         Assert.Throws<InvalidOperationException>(() => resolver.Resolve("provider:direct", "custom", agentId, policy));
     }
 
     [Theory]
+    [InlineData("", "https://api.anthropic.com/v1")]
+    [InlineData("https://gateway.invalid", "https://gateway.invalid/v1")]
+    [InlineData("https://gateway.invalid/proxy/", "https://gateway.invalid/proxy/v1")]
+    [InlineData("https://gateway.invalid/proxy/v1/", "https://gateway.invalid/proxy/v1")]
+    [InlineData("https://gateway.invalid/proxy/v1/messages/", "https://gateway.invalid/proxy/v1")]
+    [InlineData("https://gateway.invalid/proxy/messages", "https://gateway.invalid/proxy/messages")]
+    public void Anthropic_endpoints_preserve_custom_routes_and_isolate_history_by_protocol(string url, string expected)
+    {
+        using var session = AwTestApp.Fresh();
+        using var desktop = new DesktopAgentCatalog(new AgentCatalog(session.Paths), enabled: true);
+        using var store = new JsonProviderStore(session.Paths);
+        using var providers = new ModelProviderService(store, new MemorySecretStore());
+        var direct = CreateProvider(protocol: ProviderProtocol.Anthropic);
+        direct.BaseUrl = url;
+        store.Update(doc => doc.Providers.Add(direct));
+        var backend = new InProcessBackendResolver(desktop, providers).Resolve("provider:direct", "model");
+        Assert.Equal(expected, backend.Endpoint);
+        Assert.False(backend.UseBearerToken);
+        Assert.NotEqual(backend.EndpointId, (backend with { Protocol = ProviderProtocol.OpenAIChat }).EndpointId);
+        Assert.NotEqual(backend.EndpointId, (backend with { Protocol = ProviderProtocol.OpenAIResponses }).EndpointId);
+    }
+
+    [Theory]
     [InlineData(ProviderProtocol.OpenAIResponses)]
     [InlineData(ProviderProtocol.OpenAIChat)]
+    [InlineData(ProviderProtocol.Anthropic)]
     public async Task Backend_revalidates_provider_and_model_and_requires_credentials_outside_loopback(ProviderProtocol protocol)
     {
         var token = TestContext.Current.CancellationToken;
@@ -401,10 +440,13 @@ public sealed class FreeHandCatalogTests
         direct.BaseUrl = "http://example.invalid/v1";
         await providers.SaveAsync(direct, cancellationToken: token);
         Assert.Throws<InvalidOperationException>(() => resolver.Resolve("provider:direct", "model"));
-        direct.BaseUrl = protocol == ProviderProtocol.OpenAIChat
-            ? "https://example.invalid/v1/responses" : "https://example.invalid/v1/chat/completions";
-        await providers.SaveAsync(direct, cancellationToken: token);
-        Assert.Throws<InvalidOperationException>(() => resolver.Resolve("provider:direct", "model"));
+        foreach (var other in new[] { ProviderProtocol.OpenAIChat, ProviderProtocol.OpenAIResponses, ProviderProtocol.Anthropic })
+        {
+            if (other == protocol) continue;
+            direct.BaseUrl = CreateProvider(protocol: other).BaseUrl;
+            await providers.SaveAsync(direct, cancellationToken: token);
+            Assert.Throws<InvalidOperationException>(() => resolver.Resolve("provider:direct", "model"));
+        }
         direct.BaseUrl = "https://example.invalid";
         await providers.SaveAsync(direct, cancellationToken: token);
         var remote = resolver.Resolve("provider:direct", "custom-model");
@@ -423,7 +465,12 @@ public sealed class FreeHandCatalogTests
             Name = id,
             Protocol = protocol,
             Enabled = enabled,
-            BaseUrl = "http://127.0.0.1:9999/v1/" + (protocol == ProviderProtocol.OpenAIChat ? "chat/completions/" : "responses"),
+            BaseUrl = "http://127.0.0.1:9999/v1/" + (protocol switch
+            {
+                ProviderProtocol.OpenAIChat => "chat/completions/",
+                ProviderProtocol.Anthropic => "messages",
+                _ => "responses",
+            }),
             Models = [new() { Id = "model" }, new() { Id = "disabled", Enabled = false }],
         };
 

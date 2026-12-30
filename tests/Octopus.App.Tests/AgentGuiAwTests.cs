@@ -544,27 +544,40 @@ public sealed class AgentGuiAwTests
         SettleComposerPopover(session);
         var panel = Assert.IsType<Element>(FindBySlot(root, "composer-tools-popover"));
         var rows = FindAllBySlot(panel, "composer-tool-choice");
-        var common = new[] { "bash", "read_file", "write_file", "edit_file", "list_directory", "glob", "grep" };
-        Assert.Equal(agent == "aiagent" ? [.. common, "office", "javascript"] : common, rows.Select(row => row.GetAttribute("data-tool")));
+        var common = new[] { "bash", "read_file", "write_file", "edit_file", "list_directory", "glob", "grep", "web_search", "web_fetch" };
+        Assert.Equal(agent == "aiagent" ? [.. common, "office", "javascript", "subagent"] : common,
+            rows.Select(row => row.GetAttribute("data-tool")));
         Assert.Equal(agent == "aiagent", FindBySlot(root, "composer-skills-trigger") is not null);
         Assert.Equal("bash", Assert.Single(rows, row => row.GetAttribute("data-selected") == "true").GetAttribute("data-tool"));
         Assert.All(rows, row => Assert.InRange(row.GetBoundingRect().Height, 28f, 42f));
-        var second = agent == "aiagent" ? "javascript" : "edit_file";
         Toggle("read_file");
-        Toggle(second, checkbox: true);
         Toggle("bash");
-        Assert.True(state.SelectedBuiltInTools.SetEquals(["read_file", second]));
+        panel.ScrollController.JumpTo(0, panel.ScrollController.MaxOffset.Y);
+        session.PumpFrames(3);
+        Toggle("web_search");
+        Toggle("web_fetch", checkbox: true);
+        var selected = new List<string> { "read_file", "web_search", "web_fetch" };
+        if (agent == "aiagent")
+        {
+            Toggle("javascript", checkbox: true);
+            Toggle("subagent");
+            selected.AddRange(["javascript", "subagent"]);
+        }
+        else
+        {
+            state.SetBuiltInTool("subagent", true);
+        }
+        Assert.True(state.SelectedBuiltInTools.SetEquals(selected));
         Assert.True(view.EnqueueCurrentDraft());
         Assert.NotNull(queued);
-        state.SetBuiltInTool("read_file", false);
-        state.SetBuiltInTool(second, false);
+        foreach (var tool in selected) state.SetBuiltInTool(tool, false);
         state.InputText = "second";
         Assert.True(view.Submit());
         Assert.NotNull(sent);
         Assert.NotNull(sent.BuiltInSelection);
         Assert.Empty(sent.BuiltInSelection);
         Assert.NotNull(queued.BuiltInSelection);
-        Assert.True(queued.BuiltInSelection.SetEquals(["read_file", second]));
+        Assert.True(queued.BuiltInSelection.SetEquals(selected));
         Assert.Equal("bash", Assert.Single(new AwComposerState { AgentId = agent }.SelectedBuiltInTools));
 
         void Toggle(string name, bool checkbox = false)

@@ -1,6 +1,7 @@
 <Project Sdk="Microsoft.NET.Sdk">
     <ItemGroup>
         <PackageReference Remove="Microsoft.Extensions.DependencyInjection" />
+        <PackageReference Include="AngleSharp" />
         <PackageReference Include="LibGit2Sharp" />
         <PackageReference Include="Microsoft.Agents.AI" />
         <PackageReference Include="Microsoft.Extensions.AI" />

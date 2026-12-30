@@ -8,15 +8,18 @@ namespace Octopus.FreeHand.Model;
 internal static class ChatClientFactory
 {
     // Keep provider headers and the transcript on the explicitly selected endpoint.
-    private static readonly HttpClientPipelineTransport Transport = new(new HttpClient(new SocketsHttpHandler
+    private static readonly HttpClient Http = new(new SocketsHttpHandler
     {
         AllowAutoRedirect = false,
         UseCookies = false,
         PooledConnectionLifetime = TimeSpan.FromMinutes(5),
-    }));
+    })
+    { Timeout = Timeout.InfiniteTimeSpan };
+    private static readonly HttpClientPipelineTransport Transport = new(Http);
 
     internal static IChatClient Create(
-        string endpoint, string? apiKey, string model, FreeHandProtocol protocol, IReadOnlyDictionary<string, string>? headers = null)
+        string endpoint, string? apiKey, string model, FreeHandProtocol protocol, IReadOnlyDictionary<string, string>? headers = null,
+        bool useBearerToken = false)
     {
         if (!Uri.TryCreate(endpoint, UriKind.Absolute, out var uri) ||
             !(uri.Scheme == Uri.UriSchemeHttps || uri.Scheme == Uri.UriSchemeHttp && uri.IsLoopback) ||
@@ -29,9 +32,13 @@ internal static class ChatClientFactory
         if (string.IsNullOrWhiteSpace(apiKey))
         {
             if (!uri.IsLoopback) throw new ArgumentException("A remote endpoint requires an API key.", nameof(apiKey));
-            apiKey = "local";
+            apiKey = null;
         }
 
+        if (protocol == FreeHandProtocol.AnthropicMessages)
+        {
+            return new AnthropicMessagesClient(Http, uri, apiKey, model, headers, useBearerToken);
+        }
         var options = new OpenAIClientOptions
         {
             Endpoint = uri,
@@ -40,7 +47,7 @@ internal static class ChatClientFactory
             RetryPolicy = new ClientRetryPolicy(0),
         };
         options.AddPolicy(new ChatStreamPolicy(protocol, headers), PipelinePosition.PerCall);
-        var client = new OpenAIClient(new ApiKeyCredential(apiKey), options);
+        var client = new OpenAIClient(new ApiKeyCredential(apiKey ?? "local"), options);
         return protocol switch
         {
             FreeHandProtocol.ChatCompletions => client.GetChatClient(model).AsIChatClient(),

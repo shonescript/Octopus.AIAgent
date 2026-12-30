@@ -30,6 +30,32 @@ public sealed class JavaScriptToolTests
     }
 
     [Fact]
+    public async Task SelectedWebToolsAreScriptFunctionsAndDoNotAllowSubagentDelegation()
+    {
+        var turn = _turn with { LocalTools = ["javascript", "web_search", "web_fetch", "subagent"] };
+        var script = new AgentToolRequest(turn.TurnId, "script", JavaScriptTool.Declaration, JsonElement.Parse("""{"code":"lookup()"}"""));
+        var result = await JavaScriptTool.ExecuteAsync(turn, script, async (_, functions, invoke, token) =>
+        {
+            Assert.Equal(["web_search", "web_fetch"], functions);
+            var link = await invoke("web_search", JsonElement.Parse("""["docs",2]"""), token);
+            Assert.Equal("https://example.org", link);
+            return await invoke("web_fetch", JsonElement.Parse("""[{"url":"https://example.org","max_chars":300}]"""), token);
+        }, (request, _) =>
+        {
+            Assert.True(BuiltInTools.Accepts(request));
+            if (request.Tool.Name == "web_search")
+            {
+                Assert.Equal(2, request.Arguments.GetProperty("max_results").GetInt32());
+                return Task.FromResult(new ToolResult("Completed", "https://example.org"));
+            }
+            Assert.Equal("web_fetch", request.Tool.Name);
+            Assert.Equal(300, request.Arguments.GetProperty("max_chars").GetInt32());
+            return Task.FromResult(new ToolResult("Completed", "docs"));
+        }, (_, _) => throw new InvalidOperationException(), TestContext.Current.CancellationToken);
+        Assert.Equal(new ToolResult("Completed", "docs"), result);
+    }
+
+    [Fact]
     public async Task TruncatedFileInputStopsTheScriptInsteadOfProvidingPartialData()
     {
         var result = await RunAsync((_, _, invoke, ct) => invoke("read_file", JsonElement.Parse("""["a",2,5]"""), ct),

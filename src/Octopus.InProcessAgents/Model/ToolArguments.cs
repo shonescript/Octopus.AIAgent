@@ -10,17 +10,26 @@ internal static class ToolArguments
         var buffer = new ArrayBufferWriter<byte>();
         using (var writer = new Utf8JsonWriter(buffer))
         {
-            writer.WriteStartObject();
-            foreach (var (name, value) in arguments)
-            {
-                writer.WritePropertyName(name);
-                if (value is JsonElement element) element.WriteTo(writer);
-                else if (value is null) writer.WriteNullValue();
-                else throw new InvalidDataException("Unexpected argument representation.");
-            }
-            writer.WriteEndObject();
+            WriteObject(writer, arguments);
         }
         return JsonElement.Parse(buffer.WrittenSpan, new JsonDocumentOptions { AllowDuplicateProperties = false });
+    }
+
+    internal static void WriteObject(Utf8JsonWriter writer, IDictionary<string, object?> arguments)
+    {
+        writer.WriteStartObject();
+        foreach (var (name, value) in arguments)
+        {
+            writer.WritePropertyName(name);
+            // Replayed Bash requests contain CLR primitives. Model and extension arguments use JSON values.
+            if (value is JsonElement element) element.WriteTo(writer);
+            else if (value is string text) writer.WriteStringValue(text);
+            else if (value is int number) writer.WriteNumberValue(number);
+            else if (value is bool flag) writer.WriteBooleanValue(flag);
+            else if (value is null) writer.WriteNullValue();
+            else throw new InvalidDataException("Unexpected argument representation.");
+        }
+        writer.WriteEndObject();
     }
 
     internal static BashRequest ParseBash(Guid turnId, string callId, IDictionary<string, object?> arguments)

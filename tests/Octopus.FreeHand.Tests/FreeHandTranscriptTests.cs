@@ -25,25 +25,30 @@ public sealed class FreeHandTranscriptTests : IDisposable
     };
 
     [Theory]
-    [InlineData(FreeHandProtocol.ChatCompletions)]
-    [InlineData(FreeHandProtocol.Responses)]
-    public async Task ReadFileUsesTheHostWithoutBashAndItsHistorySurvivesRestoreWhenDisabled(FreeHandProtocol protocol)
+    [InlineData(FreeHandProtocol.ChatCompletions, "read_file", "path", "project-notes.txt")]
+    [InlineData(FreeHandProtocol.Responses, "read_file", "path", "project-notes.txt")]
+    [InlineData(FreeHandProtocol.ChatCompletions, "web_search", "query", "public-docs")]
+    [InlineData(FreeHandProtocol.Responses, "web_search", "query", "public-docs")]
+    [InlineData(FreeHandProtocol.ChatCompletions, "web_fetch", "url", "https://example.org/docs")]
+    [InlineData(FreeHandProtocol.Responses, "web_fetch", "url", "https://example.org/docs")]
+    public async Task SelectedToolUsesTheHostWithoutBashAndHistorySurvivesRestoreWhenDisabled(
+        FreeHandProtocol protocol, string name, string parameter, string value)
     {
         var token = TestContext.Current.CancellationToken;
         await FreeHandContext.EnsureAsync(DirectoryPath, "session", create: true, token);
         var turn = Turn with
         {
             Protocol = protocol,
-            LocalTools = ["read_file", "office", "javascript"],
+            LocalTools = [name, "office", "javascript", "subagent"],
             BashAvailable = false,
             Tools = [new("load_skill", "Extra tool", JsonElement.Parse("""{"type":"object"}"""), "test")],
             SanitizeToolText = static text => text.Replace("sensitive", "[clean]", StringComparison.Ordinal),
         };
-        const string args = """{"path":"project-notes.txt"}""";
+        var args = $$"""{"{{parameter}}":"{{value}}"}""";
         var responses = protocol == FreeHandProtocol.Responses;
         var call = responses
-            ? ResponseStart + ResponseFunction(0, "inspect", args, out var item, "read_file") + ResponseCompleted(item)
-            : Call(id: "inspect", name: "read_file", arguments: args) + Finish("tool_calls");
+            ? ResponseStart + ResponseFunction(0, "inspect", args, out var item, name) + ResponseCompleted(item)
+            : Call(id: "inspect", name: name, arguments: args) + Finish("tool_calls");
         var answer = responses ? ResponseText("done") : Text("done") + Finish("stop");
         await using var server = new LocalSseFixture(call, answer, answer)
         {
@@ -54,19 +59,20 @@ public sealed class FreeHandTranscriptTests : IDisposable
 
         var tool = Assert.Single(server.Requests[0].GetProperty("tools").EnumerateArray());
         var declaration = responses ? tool : tool.GetProperty("function");
-        Assert.Equal("read_file", declaration.GetProperty("name").GetString());
+        Assert.Equal(name, declaration.GetProperty("name").GetString());
         Assert.DoesNotContain("Use the office tool", server.Requests[0].GetRawText());
         var properties = declaration.GetProperty("parameters").GetProperty("properties");
-        Assert.Equal("string", properties.GetProperty("path").GetProperty("type").GetString());
+        Assert.Equal("string", properties.GetProperty(parameter).GetProperty("type").GetString());
         var request = Assert.Single(host.Tools);
-        Assert.Same(TextFileTools.Read.Declaration, request.Tool);
+        Assert.Same(Assert.Single(BuiltInTools.Local, t => t.Declaration.Name == name).Declaration, request.Tool);
+        Assert.True(BuiltInTools.Accepts(request));
         Assert.Equal(turn.TurnId, request.TurnId);
         Assert.Equal("inspect", request.CallId);
         Assert.True(JsonElement.DeepEquals(JsonElement.Parse(args), request.Arguments));
         var saved = await File.ReadAllTextAsync(Transcript, token);
         Assert.DoesNotContain("sensitive", saved);
         var recorded = JsonElement.Parse(saved).GetProperty("items")[1].GetProperty("tools")[0].GetProperty("tool");
-        Assert.Equal("read_file", recorded.GetProperty("name").GetString());
+        Assert.Equal(name, recorded.GetProperty("name").GetString());
         Assert.Equal("Octopus", recorded.GetProperty("source").GetString());
         await File.WriteAllTextAsync(Transcript, "{", token);
         await FreeHandContext.RestoreBackupAsync(DirectoryPath, "session", token);
@@ -83,7 +89,7 @@ public sealed class FreeHandTranscriptTests : IDisposable
         {
             var history = body.GetProperty(responses ? "input" : "messages").GetRawText();
             Assert.Contains("inspect", history);
-            Assert.Contains("project-notes.txt", history);
+            Assert.Contains(value, history);
             Assert.Contains("result-[clean]", history);
             Assert.DoesNotContain("sensitive", history);
         });
@@ -126,6 +132,9 @@ public sealed class FreeHandTranscriptTests : IDisposable
     [Theory]
     [InlineData("office", "extension")]
     [InlineData("load_skill", "Octopus")]
+    [InlineData("web_search", "extension")]
+    [InlineData("web_fetch", "extension")]
+    [InlineData("subagent", "Octopus")]
     public async Task FreeHandHistoryStillRejectsOtherExtensionIdentities(string name, string source)
     {
         var token = TestContext.Current.CancellationToken;

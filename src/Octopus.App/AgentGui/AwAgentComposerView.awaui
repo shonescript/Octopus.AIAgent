@@ -1331,8 +1331,11 @@
         "list_directory" => AppLangResourceKind.BuiltInToolList,
         "glob" => AppLangResourceKind.BuiltInToolGlob,
         "grep" => AppLangResourceKind.BuiltInToolGrep,
+        WebTools.SearchName => AppLangResourceKind.BuiltInToolWebSearch,
+        WebTools.FetchName => AppLangResourceKind.BuiltInToolWebFetch,
         OfficeTool.Name => AppLangResourceKind.BuiltInToolOffice,
         JavaScriptTool.Name => AppLangResourceKind.BuiltInToolJavaScript,
+        BuiltInTools.Subagent => AppLangResourceKind.BuiltInToolSubagent,
         _ => throw new ArgumentOutOfRangeException(nameof(tool)),
     });
 

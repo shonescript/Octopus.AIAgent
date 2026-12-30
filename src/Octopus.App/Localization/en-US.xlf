@@ -4007,8 +4007,11 @@
     <unit id="BuiltInToolList"><segment><source>List directory</source></segment></unit>
     <unit id="BuiltInToolGlob"><segment><source>Find files</source></segment></unit>
     <unit id="BuiltInToolGrep"><segment><source>Search contents</source></segment></unit>
+    <unit id="BuiltInToolWebSearch"><segment><source>Search the web</source></segment></unit>
+    <unit id="BuiltInToolWebFetch"><segment><source>Read web pages</source></segment></unit>
     <unit id="BuiltInToolOffice"><segment><source>Office documents</source></segment></unit>
     <unit id="BuiltInToolJavaScript"><segment><source>Run JavaScript</source></segment></unit>
+    <unit id="BuiltInToolSubagent"><segment><source>Delegate to a subagent</source></segment></unit>
     <unit id="BuiltInToolsOff"><segment><source>Built-in tools are off.</source></segment></unit>
     <unit id="AiAgentAskRisk"><segment><source>Review each tool call, skill read and MCP action before allowing it.</source></segment></unit>
     <unit id="AiAgentIdConflict"><segment><source>The ID “aiagent” is reserved. Octopus ignored another agent definition with this ID.</source></segment></unit>
@@ -4071,7 +4074,7 @@
     <unit id="FreeHandRestoreFailed"><segment><source>Could not restore the context backup. Start a new conversation.</source></segment></unit>
     <unit id="FreeHandSelectModel"><segment><source>Choose a model</source></segment></unit>
     <unit id="FreeHandNewProviderSession"><segment><source>Choosing another provider opens a new conversation without sharing this conversation.</source></segment></unit>
-    <unit id="FreeHandProviderUnavailable"><segment><source>Select an enabled OpenAI Responses or Chat Completions provider in provider settings.</source></segment></unit>
+    <unit id="FreeHandProviderUnavailable"><segment><source>Select an enabled provider that supports OpenAI Responses, Chat Completions or Anthropic Messages in provider settings.</source></segment></unit>
     <unit id="FreeHandInvalidEndpoint"><segment><source>Use an HTTPS or local HTTP URL for the selected API, without credentials, query or fragment.</source></segment></unit>
     <unit id="FreeHandMissingKey"><segment><source>Check the API key in provider settings and try again.</source></segment></unit>
     <unit id="FreeHandContextFailed"><segment><source>Could not read or save the conversation context. Check the data directory and project instructions.</source></segment></unit>

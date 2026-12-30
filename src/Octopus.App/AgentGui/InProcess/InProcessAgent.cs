@@ -7,7 +7,8 @@ internal static class InProcessAgent
     internal const string FreeHandId = "freehand";
     internal const string AiAgentId = "aiagent";
 
-    internal static IReadOnlyList<string> PreferredProtocols { get; } = [ProviderProtocolNames.OpenAIResponses, ProviderProtocolNames.OpenAIChat];
+    internal static IReadOnlyList<string> PreferredProtocols { get; } =
+        [ProviderProtocolNames.OpenAIResponses, ProviderProtocolNames.OpenAIChat, ProviderProtocolNames.Anthropic];
 
     internal static bool IsBuiltIn(string? id) => IsFreeHand(id) || IsAiAgent(id);
 

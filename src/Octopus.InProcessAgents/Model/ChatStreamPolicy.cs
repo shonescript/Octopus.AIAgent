@@ -33,7 +33,7 @@ internal sealed class ChatStreamPolicy(FreeHandProtocol protocol, IReadOnlyDicti
     }
 
     // Match the gateway's reserved headers without introducing a dependency on Octopus.Agents.
-    private static bool CanForward(string name, string value) =>
+    internal static bool CanForward(string name, string value) =>
         !string.IsNullOrEmpty(name) && !string.IsNullOrEmpty(value)
         && name.All(c => char.IsAsciiLetterOrDigit(c) || c is '-' or '_')
         && value.All(c => char.IsAscii(c) && !char.IsControl(c))

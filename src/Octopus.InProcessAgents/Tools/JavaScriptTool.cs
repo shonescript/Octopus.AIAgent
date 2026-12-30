@@ -15,7 +15,7 @@ public static class JavaScriptTool
 
     public static AgentTool Declaration { get; } = new(Name,
         "Run JavaScript in a fresh Jaunt engine. Returns console output and the final expression (objects as JSON). "
-        + "No Node.js, browser or imports. Other enabled built-in tools are synchronous global functions returning text. "
+        + "No Node.js, browser, imports or subagent calls. Enabled file, web, office and bash tools are synchronous functions returning text. "
         + "Pass one argument object matching the tool schema or positional arguments in schema order, e.g. "
         + "JSON.parse(read_file('data.json')), write_file('out.txt', text), grep({pattern:'TODO', path:'src'}), "
         + "office('office view report.docx text') or bash('pwd'). read_file returns text without line numbers. "

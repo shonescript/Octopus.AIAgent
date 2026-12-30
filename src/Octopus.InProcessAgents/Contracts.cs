@@ -9,12 +9,14 @@ public enum FreeHandProtocol
 {
     ChatCompletions,
     Responses,
+    AnthropicMessages,
 }
 
 public sealed record FreeHandTurn(
     string SessionId, Guid TurnId, string Model, string WirePrompt, IReadOnlyList<string> SelectedPaths, bool BashAvailable = true)
 {
     public FreeHandProtocol Protocol { get; init; }
+    public bool UseBearerToken { get; init; }
     public IReadOnlyDictionary<string, string>? Headers { get; init; }
     public string? WorkingDirectory { get; init; }
     public string? ContextDirectory { get; init; }

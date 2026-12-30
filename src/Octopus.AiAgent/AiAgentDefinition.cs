@@ -46,4 +46,9 @@ public interface IAiAgentTurnHost : IFreeHandTurnHost
 {
     // Only the host can approve and execute the registration. The SDK receives a declaration without a delegate.
     Task<string> InvokeRegisteredToolAsync(AgentToolRequest request, AiAgentToolRegistration registration, CancellationToken cancellationToken);
+
+    // Hosts with an exclusive tool gate can provide a separate gate for the child's individually authorized operations.
+    Task<string> InvokeSubagentAsync(AgentToolRequest request,
+        Func<IAiAgentTurnHost, CancellationToken, Task<string>> runAsync, CancellationToken cancellationToken) =>
+        InvokeRegisteredToolAsync(request, new(request.Tool, "v1", default, (_, ct) => runAsync(this, ct)), cancellationToken);
 }

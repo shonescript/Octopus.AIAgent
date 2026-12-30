@@ -27,6 +27,136 @@ public sealed class AiAgentIntegrationTests
     [Theory]
     [InlineData(ProviderProtocol.OpenAIChat)]
     [InlineData(ProviderProtocol.OpenAIResponses)]
+    [InlineData(ProviderProtocol.Anthropic)]
+    public async Task SubagentRequiresApprovalAndReturnsOnlyItsAnswerFromAnIsolatedConversation(ProviderProtocol protocol)
+    {
+        var ct = TestContext.Current.CancellationToken;
+        using var host = await StartAsync(ct, bashMissing: true);
+        var worktree = AddWorktree(host, await ProjectAsync(host, ct));
+        await File.WriteAllTextAsync(Path.Combine(worktree.Path, "input.txt"), "CHILD_FILE_CONTENT", ct);
+        var chat = protocol == ProviderProtocol.OpenAIChat;
+        var anthropic = protocol == ProviderProtocol.Anthropic;
+        string Request(string id, string tool, string args) => anthropic ? AnthropicCall(id, tool, args) : Function(chat, id, tool, args);
+        string Answer(string text) => anthropic ? AnthropicText(text) : Reply(chat, text);
+        const string task = """{"task":"Summarize input.txt"}""";
+        await using var server = new LocalSseFixture(
+            Request("declined", "subagent", task), Answer("PARENT_FIRST_REPLY"),
+            Request("delegated", "subagent", task),
+            Request("child-read", "read_file", """{"path":"input.txt"}"""), Answer("CHILD_SUMMARY"),
+            Answer("PARENT_FINAL_REPLY"))
+        {
+            RequestPath = anthropic ? "/v1/messages" : chat ? "/v1/chat/completions" : "/v1/responses",
+        };
+        var (controller, _) = await OpenAsync(host, server, protocol, worktree.Id, ct);
+        var composer = controller.State.Composer;
+        composer.SetBuiltInTool("subagent", true);
+        composer.SetBuiltInTool("read_file", true);
+
+        var declined = controller.SendPromptAsync("PARENT_FIRST_PROMPT", cancellationToken: ct);
+        var first = await CardAsync(controller, declined, ct);
+        Assert.Equal("subagent", first.ToolName);
+        Assert.Single(server.Requests);
+        Assert.True(controller.Bridge.TryReject(first.Id));
+        await declined.WaitAsync(TimeSpan.FromSeconds(10), ct);
+        Assert.Equal(2, server.Requests.Count);
+        Assert.Contains("Denied", ToolOutput(server.Requests[1], "declined"), StringComparison.Ordinal);
+
+        var turn = controller.SendPromptAsync("PARENT_PRIVATE_PROMPT", cancellationToken: ct);
+        var outer = await CardAsync(controller, turn, ct);
+        Assert.Equal("subagent", outer.ToolName);
+        Assert.Contains("Summarize input.txt", outer.ToolArguments, StringComparison.Ordinal);
+        Assert.Equal(3, server.Requests.Count);
+        Assert.True(controller.Bridge.TryApprove(outer.Id));
+        var read = await CardAsync(controller, turn, ct);
+        Assert.Equal("read_file", read.ToolName);
+        Assert.Contains("input.txt", read.ToolArguments, StringComparison.Ordinal);
+        Assert.Equal(4, server.Requests.Count);
+        var child = server.Requests[3];
+        Assert.Equal("read_file", Assert.Single(ToolNames(child)));
+        Assert.Equal("m", child.GetProperty("model").GetString());
+        Assert.Contains("Summarize input.txt", child.GetRawText(), StringComparison.Ordinal);
+        Assert.DoesNotContain("PARENT_", child.GetRawText(), StringComparison.Ordinal);
+        Assert.True(controller.Bridge.TryApprove(read.Id));
+        await turn.WaitAsync(TimeSpan.FromSeconds(10), ct);
+        Assert.Empty(controller.Bridge.PendingApprovals);
+        Assert.Equal(6, server.Requests.Count);
+        Assert.Contains("CHILD_FILE_CONTENT", ToolOutput(server.Requests[4], "child-read"), StringComparison.Ordinal);
+        var parent = server.Requests[5];
+        Assert.Contains("CHILD_SUMMARY", ToolOutput(parent, "delegated"), StringComparison.Ordinal);
+        Assert.DoesNotContain("CHILD_FILE_CONTENT", parent.GetRawText(), StringComparison.Ordinal);
+        Assert.Contains("PARENT_FIRST_REPLY", parent.GetRawText(), StringComparison.Ordinal);
+        var replies = controller.State.Messages.Where(static m => m.Kind == AwTimelineItemKind.Assistant);
+        var text = string.Concat(replies.Select(static m => m.MarkdownText));
+        Assert.Contains("PARENT_FINAL_REPLY", text, StringComparison.Ordinal);
+        Assert.DoesNotContain("CHILD_SUMMARY", text, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task CancellingAChildApprovalStopsTheTurnAndAllowsTheNextDispatch()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        using var host = await StartAsync(ct, bashMissing: true);
+        var worktree = AddWorktree(host, await ProjectAsync(host, ct));
+        const string task = """{"task":"Summarize the project"}""";
+        await using var server = new LocalSseFixture(
+            Function(true, "delegate", "subagent", task), Function(true, "child", "list_directory", "{}"),
+            Function(true, "retry", "subagent", task), Reply(true, "CHILD_REPORT"), Reply(true, "done"));
+        var (controller, _) = await OpenAsync(host, server, ProviderProtocol.OpenAIChat, worktree.Id, ct);
+        controller.State.Composer.SetBuiltInTool("subagent", true);
+        controller.State.Composer.SetBuiltInTool("list_directory", true);
+        var turn = controller.SendPromptAsync("cancel", cancellationToken: ct);
+        var outer = await CardAsync(controller, turn, ct);
+        Assert.True(controller.Bridge.TryApprove(outer.Id));
+        var inner = await CardAsync(controller, turn, ct);
+        Assert.Equal("list_directory", inner.ToolName);
+        await controller.CancelTurnAsync(ct).WaitAsync(TimeSpan.FromSeconds(10), ct);
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => turn);
+        Assert.Empty(controller.Bridge.PendingApprovals);
+        Assert.False(controller.Bridge.TryApprove(inner.Id));
+        Assert.Equal(2, server.Requests.Count);
+
+        await controller.SelectPermissionAsync(PermissionModes.Full, ct);
+        await controller.SendPromptAsync("try again", cancellationToken: ct).WaitAsync(TimeSpan.FromSeconds(10), ct);
+        Assert.Contains("CHILD_REPORT", ToolOutput(server.Requests[4], "retry"), StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task WebToolsRequireOptInAndDenialPreventsExecution()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        using var host = await StartAsync(ct, bashMissing: true);
+        var worktree = AddWorktree(host, await ProjectAsync(host, ct));
+        await using var server = new LocalSseFixture(
+            Reply(true, "ready"),
+            Function(true, "search", "web_search", """{"query":"public documentation"}"""),
+            Function(true, "fetch", "web_fetch", """{"url":"https://example.org/docs"}"""),
+            Reply(true, "stopped"));
+        var (controller, _) = await OpenAsync(host, server, ProviderProtocol.OpenAIChat, worktree.Id, ct);
+        await controller.SendPromptAsync("hello", cancellationToken: ct);
+        Assert.Empty(ToolNames(Assert.Single(server.Requests)));
+        controller.State.Composer.SetBuiltInTool("web_search", true);
+        controller.State.Composer.SetBuiltInTool("web_fetch", true);
+        var turn = controller.SendPromptAsync("look up the docs", cancellationToken: ct);
+        var search = await CardAsync(controller, turn, ct);
+        Assert.Equal(new[] { "web_search", "web_fetch" }, ToolNames(server.Requests[1]));
+        Assert.Equal("web_search", search.ToolName);
+        Assert.Contains("public documentation", search.ToolArguments, StringComparison.Ordinal);
+        Assert.True(controller.Bridge.TryReject(search.Id));
+        var fetch = await CardAsync(controller, turn, ct);
+        Assert.Equal("web_fetch", fetch.ToolName);
+        Assert.Contains("example.org/docs", fetch.ToolArguments, StringComparison.Ordinal);
+        Assert.True(controller.Bridge.TryReject(fetch.Id));
+        await turn.WaitAsync(TimeSpan.FromSeconds(10), ct);
+        Assert.Empty(controller.Bridge.PendingApprovals);
+        Assert.Contains("Denied", ToolOutput(server.Requests[2], "search"), StringComparison.Ordinal);
+        Assert.Contains("Denied", ToolOutput(server.Requests[3], "fetch"), StringComparison.Ordinal);
+        var audit = Assert.Single(Directory.GetFiles(host.Root, "decisions.jsonl", SearchOption.AllDirectories));
+        Assert.DoesNotContain(File.ReadLines(audit), line => JsonElement.Parse(line).GetProperty("kind").ValueEquals("started"));
+    }
+
+    [Theory]
+    [InlineData(ProviderProtocol.OpenAIChat)]
+    [InlineData(ProviderProtocol.OpenAIResponses)]
     public async Task JavaScriptIsOptInAndFullPermissionStillRequiresSelectingTheFileTool(ProviderProtocol protocol)
     {
         var ct = TestContext.Current.CancellationToken;
@@ -718,6 +848,12 @@ public sealed class AiAgentIntegrationTests
     {
         if (request.TryGetProperty("messages", out var messages))
         {
+            if (request.TryGetProperty("max_tokens", out _) && messages[0].GetProperty("content").ValueKind == JsonValueKind.Array)
+            {
+                var blocks = messages.EnumerateArray().SelectMany(m => m.GetProperty("content").EnumerateArray());
+                return Assert.Single(blocks, b => b.TryGetProperty("tool_use_id", out var id) && id.ValueEquals(callId))
+                    .GetProperty("content").GetRawText();
+            }
             return Assert.Single(messages.EnumerateArray(), m => m.TryGetProperty("tool_call_id", out var id) && id.ValueEquals(callId))
                 .GetProperty("content").GetRawText();
         }

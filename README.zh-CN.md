@@ -146,10 +146,13 @@
 - 支持最高 100,000 行历史回滚、可点击的 **OSC 8 超链接**、按住 `Ctrl` / `Cmd` 点击本地文件路径（含 `:行:列`）直达工作区编辑器、剪贴板图片自动转存临时 PNG 并输入路径、Kitty 扩展键盘协议、完整中文输入法及平台原生快捷键。
 
 ### 文件、代码编辑器、查看器与 Git 集成
+- FreeHand 和 AIAgent 支持 OpenAI Responses、Chat Completions 和 Anthropic Messages（Claude）。同一供应商启用多个协议时，按上述顺序选择首个可用协议。使用 Claude 时，在供应商设置中选择 Anthropic，填入 API 根地址或完整的 `/v1/messages` 地址。默认使用 `x-api-key`，需要 Bearer 认证的网关可选择 `ANTHROPIC_AUTH_TOKEN`。
 - 在 FreeHand 和 AIAgent 的发送面板点击 **工具**，可多选或清空当前标签页的内置工具。新标签页默认只选 `bash`。每条消息使用发送或入队时的选择，审批方式仍由权限设置决定。可选的进程内文件工具包括 `read_file`、`write_file`、`edit_file`、`list_directory`、`glob` 和 `grep`，仅访问当前工作区。AIAgent 的技能和 MCP 服务单独配置。
+- 勾选 `web_search` 后可将搜索词发送给 Bing，获取标题、链接和摘要。勾选 `web_fetch` 后可读取公开 HTTP(S) 网页的文本，响应上限为 2 MiB，不携带 Cookie，也不运行网页脚本。请勿在搜索词或网址中包含私密信息。AIAgent 的 JavaScript 脚本也可以调用已勾选的 Web 工具，例如 `web_search("dotnet documentation", 3)` 和 `web_fetch("https://example.org/")`。
+- 在 AIAgent 中勾选 **工具 → 派发给子智能体**（`subagent`）后，主智能体可在对话过程中派发独立任务并等待报告。子智能体使用相同的模型、工作区、指令和获准的工具，拥有独立的对话上下文。派发和每次工具调用分别遵循会话审批策略。每回合最多按顺序派发 4 次，每个子任务最多请求模型 8 次，子智能体不能继续派发。取消主回合也会停止正在执行的子任务。
 - 在 AIAgent 的发送面板点击 **技能**，可多选 11 项内置 Office 技能，涵盖 Word 表单、学术论文、Excel 仪表板、财务建模、融资路演、平滑切换演示等。勾选 **系统技能** 后，模型可按需读取 Octopus 全局技能库，也可通过 `/` 或 `@` 为单条消息指定技能。每个新标签页默认不选任何技能，每条消息保留发送或入队时的选择。
 - 仅 AIAgent 提供内置 **Office 工具**。使用技能时，仍需在 **工具** 中单独勾选 `office`，才能在当前工作区创建、读取和编辑 Word、Excel、PowerPoint 文档。工具在进程内调用 [OfficeCLI](https://github.com/shonescript/officecli) 的 `officecore`，沿用会话审批设置，无需安装 OfficeCLI 或 Bash。可用 `office help` 查看支持的命令，或用 `office view report.docx text` 读取正文。
-- 在 AIAgent 中勾选 **工具 → 运行 JavaScript**（`javascript`）即可用 Jaunt 在进程内执行脚本，默认关闭。每次调用传入 `code` 字符串，在独立环境中运行，返回控制台输出和最后一个表达式的值。例如，同时勾选 `read_file` 后可用 `JSON.parse(read_file('data.json')).items.length` 统计条目，读取的文本不带行号。脚本可按位置传参，也可传入一个工具参数对象。已勾选的 `bash`、`office` 等内置工具均可同步调用，每次调用沿用原审批策略。拒绝、出错或工具结果被截断时，脚本停止执行，此前完成的写入会保留。每次脚本执行限时 5 秒，宿主调用和等待审批的时间另计，最多可调用 64 次工具。运行环境不提供 Node.js、浏览器或插件 API。
+- 在 AIAgent 中勾选 **工具 → 运行 JavaScript**（`javascript`）即可用 Jaunt 在进程内执行脚本，默认关闭。每次调用传入 `code` 字符串，在独立环境中运行，返回控制台输出和最后一个表达式的值。例如，同时勾选 `read_file` 后可用 `JSON.parse(read_file('data.json')).items.length` 统计条目，读取的文本不带行号。脚本可按位置传参，也可传入一个工具参数对象。已勾选的文件、Web、Bash 和 Office 工具均可同步调用，每次调用沿用原审批策略。拒绝、出错或工具结果被截断时，脚本停止执行，此前完成的写入会保留。每次脚本执行限时 5 秒，宿主调用和等待审批的时间另计，最多可调用 64 次工具。脚本内不支持派发子智能体，也不提供 Node.js、浏览器或插件 API。
 - **按需加载的右侧工作区**：面板关闭时零开销；展开后提供彩色 VS Code 风格文件图标、完整文件树增删改（支持回收站）、拖拽文件/文件夹直接加入对话上下文，以及全工作区文件名快速搜索。
 - **代码编辑器与内置查看器**：支持语法高亮与 **LSP** 代码导航（`AwAUI.Arc.Editor.Controls.Lsp`）、内联 AI 编辑与 Diff 审阅、内置 **`octopus.git-gutter`** 实时变更槽列、左右分栏 **Markdown 编辑器与实时预览（原生支持 Mermaid 图表与 RaTeX 数学公式）**、原生 **Web / HTML 预览**（`AwAUI.WebView`）、图片（含 SVG 与动图）及 Diff 查看器。
 - **多仓库 Git 与分支图**：自动发现并同屏展示工作区内的多个 Git 仓库；支持改动列表、文件/单 Hunk 暂存、提交与 Amend 预填、真实泳道 **Git 分支图（Branch Graph）**与 Worktree 管理。

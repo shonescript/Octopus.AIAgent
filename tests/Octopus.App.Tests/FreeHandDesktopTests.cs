@@ -27,6 +27,46 @@ public sealed class FreeHandDesktopTests
     }
 
     [Theory]
+    [InlineData(InProcessAgent.FreeHandId, false)]
+    [InlineData(InProcessAgent.AiAgentId, true)]
+    public async Task In_process_agents_send_Claude_messages_using_the_configured_route_and_authentication(string agentId, bool bearer)
+    {
+        var ct = TestContext.Current.CancellationToken;
+        using var host = await LiveRuntimeTestHost.StartAsync(ct, static services =>
+            services.AddSingleton(static sp => new DesktopAgentCatalog(sp.GetRequiredService<IAgentCatalog>(), enabled: true)));
+        await host.Runtime.AddProjectAsync(host.Root, cancellationToken: ct);
+        var apiKeySent = false;
+        var bearerSent = false;
+        await using var server = new LocalSseFixture(LocalSseFixture.AnthropicText("CLAUDE_ANSWER"))
+        {
+            RequestPath = bearer ? "/gateway/messages" : "/gateway/v1/messages",
+            OnHeader = line =>
+            {
+                apiKeySent |= line.Equals("x-api-key: fake-key", StringComparison.OrdinalIgnoreCase);
+                bearerSent |= line.Equals("Authorization: Bearer fake-key", StringComparison.OrdinalIgnoreCase);
+            },
+        };
+        var provider = await AwAppHost.Get<IModelProviderService>().SaveAsync(new()
+        {
+            Name = "Claude",
+            Protocol = ProviderProtocol.Anthropic,
+            BaseUrl = new Uri(server.Endpoint).GetLeftPart(UriPartial.Authority) + (bearer ? "/gateway/messages" : "/gateway"),
+            AuthEnvPreference = bearer ? "ANTHROPIC_AUTH_TOKEN" : "ANTHROPIC_API_KEY",
+            Models = [new() { Id = "claude-test" }],
+        }, "fake-key", ct);
+        var pane = host.Runtime.OpenAgentTab(agentId, launch: new() { BackendRef = AgentBackendRefs.Provider(provider.Id), Model = "claude-test" });
+        Assert.NotNull(pane);
+        var controller = Assert.IsType<AwAcpSessionController>(host.Runtime.FindAgentSession(pane.Id));
+        await controller.SendPromptAsync("check messages", cancellationToken: ct).WaitAsync(TimeSpan.FromSeconds(10), ct);
+        Assert.Equal(bearer, bearerSent);
+        Assert.Equal(!bearer, apiKeySent);
+        var request = Assert.Single(server.Requests);
+        Assert.Equal("claude-test", request.GetProperty("model").GetString());
+        Assert.Contains("check messages", request.GetProperty("messages").GetRawText(), StringComparison.Ordinal);
+        Assert.Contains(controller.State.Messages, static m => m.Kind == AwTimelineItemKind.Assistant && m.MarkdownText == "CLAUDE_ANSWER");
+    }
+
+    [Theory]
     [InlineData(ProviderProtocol.OpenAIResponses)]
     [InlineData(ProviderProtocol.OpenAIChat)]
     public async Task Worktree_uses_custom_OpenAI_endpoint_without_an_external_session_or_remote_attachment(ProviderProtocol protocol)

@@ -196,6 +196,9 @@ public sealed class AiAgentLoopTests : IDisposable
     [InlineData("bash")]
     [InlineData("office")]
     [InlineData("javascript")]
+    [InlineData("web_search")]
+    [InlineData("web_fetch")]
+    [InlineData("subagent")]
     [InlineData("write_file")]
     [InlineData("glob")]
     [InlineData("load_skill")]
@@ -208,6 +211,111 @@ public sealed class AiAgentLoopTests : IDisposable
             new AiAgentLoop().RunAsync(server.Endpoint, null, turn, _host, TestContext.Current.CancellationToken));
         Assert.Empty(server.Requests);
         Assert.Empty(_host.Ids);
+    }
+
+    [Theory]
+    [InlineData(FreeHandProtocol.ChatCompletions)]
+    [InlineData(FreeHandProtocol.Responses)]
+    [InlineData(FreeHandProtocol.AnthropicMessages)]
+    public async Task DelegationSharesTheApprovedToolSnapshotAndUsageButKeepsIndependentHistory(FreeHandProtocol protocol)
+    {
+        var token = TestContext.Current.CancellationToken;
+        var source = new Source();
+        var allowed = new HashSet<string> { "subagent", "bash", "web_search", source.Tool.Name };
+        var loop = new AiAgentLoop(new() { AllowedTools = allowed }, toolSources: [source]);
+        var accepted = 0;
+        var turn = Turn with
+        {
+            LocalTools = ["subagent", "web_search", "web_fetch", "write_file"],
+            Protocol = protocol,
+            OnAccepted = () => accepted++,
+            TaskMemory = static _ => "parent-checkpoint",
+        };
+        var host = new RecordingHost { Approve = true };
+        var dispatch = Batch(protocol, ("one", "subagent", """{"task":"Review the documentation"}"""),
+            ("two", "subagent", """{"task":"Check the directory"}"""));
+        var child = Batch(protocol, ("one", source.Tool.Name, """{"document":"reference"}"""), ("two", "bash", """{"command":"pwd"}"""));
+        await using var server = Server(protocol, dispatch, child, Reply(protocol, "child-one sensitive-value"),
+            Reply(protocol, "child-two"), Reply(protocol, "parent-report"));
+
+        var usage = await loop.RunAsync(server.Endpoint, null, turn, host, token);
+        Assert.Equal(new TurnUsage(60, 35, 20), usage);
+        Assert.Equal(1, accepted);
+        Assert.Equal(1, source.Executions);
+        Assert.Equal(4, host.Ids.Distinct().Count());
+        Assert.Equal(5, server.Requests.Count);
+        foreach (var request in server.Requests.Skip(1).Take(3))
+        {
+            var raw = request.GetRawText();
+            Assert.DoesNotContain("first-message", raw);
+            Assert.DoesNotContain("parent-checkpoint", raw);
+            Assert.DoesNotContain("folder/file.md", raw);
+            Assert.DoesNotContain("transcript.json", raw);
+            Assert.Contains("role-instructions", raw);
+            var functions = request.GetProperty("tools").GetRawText();
+            Assert.Contains("web_search", functions);
+            Assert.DoesNotContain("web_fetch", functions);
+            Assert.DoesNotContain("write_file", functions);
+            Assert.DoesNotContain("subagent", functions);
+        }
+        Assert.Contains("custom-result", server.Requests[2].GetRawText());
+        Assert.DoesNotContain("custom-result", server.Requests[3].GetRawText());
+        Assert.DoesNotContain("Review the documentation", server.Requests[3].GetRawText());
+        var parent = server.Requests[4].GetRawText();
+        Assert.Contains("child-one [clean]", parent);
+        Assert.Contains("child-two", parent);
+        var saved = await File.ReadAllTextAsync(Transcript, token);
+        Assert.DoesNotContain("custom-result", saved);
+        Assert.DoesNotContain("pwd-result", saved);
+        Assert.DoesNotContain("sensitive-value", saved);
+        Assert.Contains("parent-report", saved);
+    }
+
+    [Theory]
+    [InlineData("""{"task":""}""")]
+    [InlineData("""{"task":"   "}""")]
+    [InlineData("""{"task":"test","tools":["bash"]}""")]
+    [InlineData("""{"task":"test","model":"different"}""")]
+    public async Task InvalidDelegationCannotStartAnEarlierCommandInTheSameBatch(string args)
+    {
+        var turn = Turn with { LocalTools = ["subagent"] };
+        await using var server = Server(turn.Protocol, Batch(turn.Protocol, ("shell", "bash", """{"command":"pwd"}"""),
+            ("plan", "subagent", args)));
+        await Assert.ThrowsAsync<InvalidDataException>(() =>
+            new AiAgentLoop().RunAsync(server.Endpoint, null, turn, _host, TestContext.Current.CancellationToken));
+        Assert.Empty(_host.Ids);
+    }
+
+    [Fact]
+    public async Task DelegationCannotRecurseAndIsBoundedPerTurn()
+    {
+        var token = TestContext.Current.CancellationToken;
+        var turn = Turn with { LocalTools = ["subagent"], BashAvailable = false, Tools = [] };
+        var host = new RecordingHost { Approve = true };
+        var calls = Enumerable.Range(1, 5).Select(i => Call(i - 1, $"child{i}", "subagent", """{"task":"Review"}"""));
+        var answer = Reply(turn.Protocol, "ok");
+        await using var server = Server(turn.Protocol, string.Concat(calls) + Finish("tool_calls"), answer, answer, answer, answer, answer);
+        await new AiAgentLoop().RunAsync(server.Endpoint, null, turn, host, token);
+        Assert.Equal(4, host.Ids.Count);
+        Assert.Equal(6, server.Requests.Count);
+        Assert.Contains("task limit", server.Requests[^1].GetRawText());
+        Assert.All(server.Requests.Skip(1).Take(4), request => Assert.False(request.TryGetProperty("tools", out _)));
+    }
+
+    [Fact]
+    public async Task CancellingAChildDoesNotPublishAPartialReportOrContinueTheParent()
+    {
+        using var stop = CancellationTokenSource.CreateLinkedTokenSource(TestContext.Current.CancellationToken);
+        var turn = Turn with { LocalTools = ["subagent", "read_file"] };
+        var host = new RecordingHost { Approve = true, BeforeTool = _ => stop.Cancel() };
+        await using var server = Server(turn.Protocol,
+            Batch(turn.Protocol, ("delegate", "subagent", """{"task":"read"}""")),
+            Batch(turn.Protocol, ("read", "read_file", """{"path":"item"}""")));
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => new AiAgentLoop().RunAsync(server.Endpoint, null, turn, host, stop.Token));
+        Assert.Equal(2, server.Requests.Count);
+        var saved = await File.ReadAllTextAsync(Transcript, TestContext.Current.CancellationToken);
+        Assert.DoesNotContain("delegate", saved);
+        Assert.Contains("first-message", saved);
     }
 
     [Theory]
@@ -458,14 +566,30 @@ public sealed class AiAgentLoopTests : IDisposable
         }
     }
 
-    private static LocalSseFixture Server(FreeHandProtocol protocol, params string[] replies) =>
-        new(replies) { RequestPath = protocol == FreeHandProtocol.Responses ? "/v1/responses" : "/v1/chat/completions" };
+    private static LocalSseFixture Server(FreeHandProtocol protocol, params string[] replies) => new(replies)
+    {
+        RequestPath = protocol switch
+        {
+            FreeHandProtocol.Responses => "/v1/responses",
+            FreeHandProtocol.AnthropicMessages => "/v1/messages",
+            _ => "/v1/chat/completions",
+        },
+    };
 
-    private static string Reply(FreeHandProtocol protocol, string text) =>
-        protocol == FreeHandProtocol.Responses ? ResponseText(text) : Text(text) + Finish("stop");
+    private static string Reply(FreeHandProtocol protocol, string text) => protocol switch
+    {
+        FreeHandProtocol.Responses => ResponseText(text),
+        FreeHandProtocol.AnthropicMessages => AnthropicText(text),
+        _ => Text(text) + Finish("stop"),
+    };
 
     private static string Batch(FreeHandProtocol protocol, params (string Id, string Name, string Arguments)[] calls)
     {
+        if (protocol == FreeHandProtocol.AnthropicMessages)
+        {
+            return AnthropicStart + string.Concat(calls.Select((call, i) => AnthropicToolBlock(i, call.Id, call.Name, call.Arguments)))
+                + AnthropicFinish("tool_use");
+        }
         if (protocol == FreeHandProtocol.ChatCompletions)
         {
             return string.Concat(calls.Select((call, i) => Call(i, call.Id, call.Name, call.Arguments))) + Finish("tool_calls");

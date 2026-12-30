@@ -146,6 +146,47 @@ internal sealed class LocalSseFixture : IAsyncDisposable
             ResponseHeader + $"\"status\":\"completed\",\"output\":[{string.Join(',', output)}],\"usage\":{usage}}}");
     }
 
+    internal static string AnthropicStart => ResponseEvent("message_start", """
+        "message":{"id":"msg_local","type":"message","role":"assistant","model":"test-model","content":[],"stop_reason":null,"stop_sequence":null,
+        "usage":{"input_tokens":5,"cache_read_input_tokens":4,"cache_creation_input_tokens":3,"output_tokens":1}}
+        """.ReplaceLineEndings(""));
+
+    internal const string AnthropicStop = "event: message_stop\ndata: {\"type\":\"message_stop\"}\n\n";
+
+    internal static string AnthropicFinish(string reason) => ResponseEvent("message_delta",
+        $$"""
+        "delta":{"stop_reason":"{{reason}}","stop_sequence":null},"usage":{"output_tokens":7}
+        """) + AnthropicStop;
+
+    internal static string AnthropicText(string text) => AnthropicStart + AnthropicTextBlock(0, text) + AnthropicFinish("end_turn");
+
+    internal static string AnthropicTextBlock(int index, params string[] deltas)
+    {
+        var events = new StringBuilder(ResponseEvent("content_block_start",
+            $"\"index\":{index},\"content_block\":" + """{"type":"text","text":""}"""));
+        foreach (var text in deltas)
+        {
+            events.Append(ResponseEvent("content_block_delta", $"\"index\":{index},\"delta\":" +
+                $$"""{"type":"text_delta","text":"{{JsonEncodedText.Encode(text)}}"}"""));
+        }
+        return events.Append(ResponseEvent("content_block_stop", $"\"index\":{index}")).ToString();
+    }
+
+    internal static string AnthropicCall(string id, string name, string arguments) =>
+        AnthropicStart + AnthropicToolBlock(0, id, name, arguments) + AnthropicFinish("tool_use");
+
+    internal static string AnthropicToolBlock(int index, string id, string name, string arguments)
+    {
+        var start = ResponseEvent("content_block_start", $"\"index\":{index},\"content_block\":" +
+            $$$"""{"type":"tool_use","id":"{{{JsonEncodedText.Encode(id)}}}","name":"{{{JsonEncodedText.Encode(name)}}}","input":{}}""");
+        var split = arguments.Length / 2;
+        if (split > 0 && char.IsLowSurrogate(arguments[split])) split--;
+        return start + DeltaPart(arguments[..split]) + DeltaPart(arguments[split..]) + ResponseEvent("content_block_stop", $"\"index\":{index}");
+
+        string DeltaPart(string part) => ResponseEvent("content_block_delta", $"\"index\":{index},\"delta\":" +
+            $$"""{"type":"input_json_delta","partial_json":"{{JsonEncodedText.Encode(part)}}"}""");
+    }
+
     public async ValueTask DisposeAsync()
     {
         await _stop.CancelAsync();

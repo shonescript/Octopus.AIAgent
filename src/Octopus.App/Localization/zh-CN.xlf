@@ -4012,8 +4012,11 @@
     <unit id="BuiltInToolList"><segment><source>List directory</source><target state="translated">列出目录</target></segment></unit>
     <unit id="BuiltInToolGlob"><segment><source>Find files</source><target state="translated">匹配文件名</target></segment></unit>
     <unit id="BuiltInToolGrep"><segment><source>Search contents</source><target state="translated">搜索文件内容</target></segment></unit>
+    <unit id="BuiltInToolWebSearch"><segment><source>Search the web</source><target state="translated">联网搜索</target></segment></unit>
+    <unit id="BuiltInToolWebFetch"><segment><source>Read web pages</source><target state="translated">读取网页</target></segment></unit>
     <unit id="BuiltInToolOffice"><segment><source>Office documents</source><target state="translated">处理 Office 文档</target></segment></unit>
     <unit id="BuiltInToolJavaScript"><segment><source>Run JavaScript</source><target state="translated">运行 JavaScript</target></segment></unit>
+    <unit id="BuiltInToolSubagent"><segment><source>Delegate to a subagent</source><target state="translated">派发给子智能体</target></segment></unit>
     <unit id="BuiltInToolsOff"><segment><source>Built-in tools are off.</source><target state="translated">已关闭内置工具。</target></segment></unit>
     <unit id="AiAgentAskRisk"><segment><source>Review each tool call, skill read and MCP action before allowing it.</source><target state="translated">请逐次核对工具调用、技能读取和 MCP 操作。</target></segment></unit>
     <unit id="AiAgentIdConflict"><segment><source>The ID “aiagent” is reserved. Octopus ignored another agent definition with this ID.</source><target state="translated">“aiagent” 是保留 ID，已忽略同名的其他智能体定义。</target></segment></unit>
@@ -4076,7 +4079,7 @@
     <unit id="FreeHandRestoreFailed"><segment><source>Could not restore the context backup. Start a new conversation.</source><target state="translated">无法恢复上下文备份，请新建对话。</target></segment></unit>
     <unit id="FreeHandSelectModel"><segment><source>Choose a model</source><target state="translated">选择模型</target></segment></unit>
     <unit id="FreeHandNewProviderSession"><segment><source>Choosing another provider opens a new conversation without sharing this conversation.</source><target state="translated">切换供应商会打开新对话，当前对话不会发送给新供应商。</target></segment></unit>
-    <unit id="FreeHandProviderUnavailable"><segment><source>Select an enabled OpenAI Responses or Chat Completions provider in provider settings.</source><target state="translated">请在模型供应商设置中启用并选择支持 OpenAI Responses 或 Chat Completions 的供应商。</target></segment></unit>
+    <unit id="FreeHandProviderUnavailable"><segment><source>Select an enabled provider that supports OpenAI Responses, Chat Completions or Anthropic Messages in provider settings.</source><target state="translated">请在模型供应商设置中启用并选择支持 OpenAI Responses、Chat Completions 或 Anthropic Messages 的供应商。</target></segment></unit>
     <unit id="FreeHandInvalidEndpoint"><segment><source>Use an HTTPS or local HTTP URL for the selected API, without credentials, query or fragment.</source><target state="translated">请使用与所选协议匹配的 HTTPS 或本机回环 HTTP 地址，不要在地址中包含凭据、查询参数或片段。</target></segment></unit>
     <unit id="FreeHandMissingKey"><segment><source>Check the API key in provider settings and try again.</source><target state="translated">请检查模型供应商设置中的 API 密钥后重试。</target></segment></unit>
     <unit id="FreeHandContextFailed"><segment><source>Could not read or save the conversation context. Check the data directory and project instructions.</source><target state="translated">无法读写对话上下文，请检查数据目录和项目指引文件。</target></segment></unit>
